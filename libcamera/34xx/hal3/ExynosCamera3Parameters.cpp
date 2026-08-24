@@ -1431,7 +1431,7 @@ status_t ExynosCamera3Parameters::checkYuvSize(const int width, const int height
 
     getYuvSize(&curYuvWidth, &curYuvHeight, outputPortId);
 
-    if (m_isSupportedPictureSize(width, height) == false) {
+    if (m_isSupportedPreviewSize(width, height) == false) {
         ALOGE("ERR(%s[%d]):Invalid YUV size. %dx%d",
                 __FUNCTION__, __LINE__, width, height);
         return BAD_VALUE;
