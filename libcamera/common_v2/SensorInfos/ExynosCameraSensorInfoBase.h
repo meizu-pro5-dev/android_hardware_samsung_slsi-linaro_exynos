@@ -770,6 +770,10 @@ struct ExynosSensorIMX219Base : public ExynosSensorInfoBase {
 public:
     ExynosSensorIMX219Base();
 };
+struct ExynosSensorIMX230Base : public ExynosSensorInfoBase {
+public:
+    ExynosSensorIMX230Base();
+};
 
 struct ExynosSensorS5K8B1Base : public ExynosSensorInfoBase {
 public:

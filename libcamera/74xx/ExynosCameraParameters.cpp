@@ -12043,6 +12043,12 @@ status_t ExynosCameraParameters::getPreviewBayerCropSize(ExynosRect *srcRect, Ex
                 __FUNCTION__, __LINE__, curBnsW, curBnsH, hwBnsW, hwBnsH);
 
     zoomLevel = getZoomLevel();
+#ifdef CAMERA_GED_FEATURE
+    /* Keep the PRO5 rear preview Bayer/3AA geometry fixed.  The requested
+     * digital zoom is applied by the existing SCP capture scaler instead. */
+    if (getCameraId() == CAMERA_ID_BACK)
+        zoomLevel = ZOOM_LEVEL_0;
+#endif
     zoomRatio = getZoomRatio(zoomLevel) / 1000;
 
     /* Skip to calculate the crop size with zoom level
@@ -12190,6 +12196,12 @@ status_t ExynosCameraParameters::calcPreviewBayerCropSize(ExynosRect *srcRect, E
     pictureFormat = getPictureFormat();
 #endif
     zoomLevel = getZoomLevel();
+#ifdef CAMERA_GED_FEATURE
+    /* The equation path is active when preview and picture aspect ratios
+     * differ.  It must follow the same fixed-3AA policy as the LUT path. */
+    if (getCameraId() == CAMERA_ID_BACK)
+        zoomLevel = ZOOM_LEVEL_0;
+#endif
     maxZoomRatio = getMaxZoomRatio() / 1000;
     getHwPictureSize(&hwPictureW, &hwPictureH);
     getPictureSize(&pictureW, &pictureH);

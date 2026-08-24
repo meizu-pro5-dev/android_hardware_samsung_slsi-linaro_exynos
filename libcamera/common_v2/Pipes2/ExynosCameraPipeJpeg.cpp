@@ -160,6 +160,21 @@ status_t ExynosCameraPipeJpeg::m_run(void)
         }
     }
 
+    if (needGSCForCapture(m_parameters->getCameraId()) == true)
+        pictureRect.colorFormat = JPEG_INPUT_COLOR_FMT;
+
+    switch (pictureRect.colorFormat) {
+    case V4L2_PIX_FMT_NV21:
+        jpegformat = V4L2_PIX_FMT_JPEG_420;
+        break;
+    case V4L2_PIX_FMT_YUYV:
+        jpegformat = V4L2_PIX_FMT_JPEG_422;
+        break;
+    default:
+        CLOGE("ERR(%s[%d]):invalid jpeg format pictureRect.colorFormat(%d)", __FUNCTION__, __LINE__, pictureRect.colorFormat);
+        break;
+    }
+
     m_parameters->getPictureSize(&pictureRect.w, &pictureRect.h);
     m_parameters->getThumbnailSize(&thumbnailRect.w, &thumbnailRect.h);
 
@@ -202,6 +217,36 @@ status_t ExynosCameraPipeJpeg::m_run(void)
         CLOGE("ERR(%s[%d]):frame get src buffer fail, ret(%d)", __FUNCTION__, __LINE__, ret);
         /* TODO: doing exception handling */
         return OK;
+    }
+
+    /* The SCC/ISPC capture plane is sensor-aligned and larger than the JPEG
+     * request.  Its metadata plane carries the driver-written output crop;
+     * encoding beyond that crop reproduces stale green padding rows. */
+    const int M86_JPEG_VERTICAL_PADDING_ROWS = 18;
+    int inputCropX = 0;
+    int inputCropY = 0;
+    int inputCropW = 0;
+    int inputCropH = 0;
+    if (needGSCForCapture(m_parameters->getCameraId()) == false
+            && yuvBuf.planeCount > 1
+            && yuvBuf.addr[yuvBuf.planeCount - 1] != NULL) {
+        struct camera2_stream *shotStream = (struct camera2_stream *)yuvBuf.addr[yuvBuf.planeCount - 1];
+        if (shotStream != NULL && shotStream->output_crop_region[2] > 0
+                && shotStream->output_crop_region[3] > 0) {
+            inputCropX = shotStream->output_crop_region[0];
+            inputCropY = shotStream->output_crop_region[1];
+            inputCropW = shotStream->output_crop_region[2];
+            inputCropH = shotStream->output_crop_region[3];
+            if (inputCropH > M86_JPEG_VERTICAL_PADDING_ROWS)
+                inputCropH -= M86_JPEG_VERTICAL_PADDING_ROWS;
+            ALOGI("INFO(%s[%d]):JPEG src meta fvalid=%u in=(%u,%u,%u,%u) out=(%u,%u,%u,%u) adjustedH=%d",
+                    __FUNCTION__, __LINE__, shotStream->fvalid,
+                    shotStream->input_crop_region[0], shotStream->input_crop_region[1],
+                    shotStream->input_crop_region[2], shotStream->input_crop_region[3],
+                    shotStream->output_crop_region[0], shotStream->output_crop_region[1],
+                    shotStream->output_crop_region[2], shotStream->output_crop_region[3],
+                    inputCropH);
+        }
     }
 
     ret = newFrame->getDstBuffer(getPipeId(), &jpegBuf);
@@ -249,6 +294,13 @@ status_t ExynosCameraPipeJpeg::m_run(void)
         goto jpeg_encode_done;
     }
 
+    if (inputCropW > 0 && inputCropH > 0) {
+        if (m_jpegEnc.setInputCrop(inputCropX, inputCropY, inputCropW, inputCropH)) {
+            CLOGW("WRN(%s):m_jpegEnc.setInputCrop(%d,%d %dx%d) fail; encoding full buffer",
+                    __FUNCTION__, inputCropX, inputCropY, inputCropW, inputCropH);
+        }
+    }
+
     if (m_jpegEnc.setColorFormat(pictureRect.colorFormat)) {
         CLOGE("ERR(%s):m_jpegEnc.setColorFormat() fail", __FUNCTION__);
         ret = INVALID_OPERATION;
@@ -292,6 +344,10 @@ status_t ExynosCameraPipeJpeg::m_run(void)
     newFrame->getUserDynamicMeta(m_shot_ext);
 
     m_parameters->setExifChangedAttribute(&exifInfo, &pictureRect, &thumbnailRect, &m_shot_ext->shot);
+    if (inputCropW > 0 && inputCropH > 0) {
+        exifInfo.width = inputCropW;
+        exifInfo.height = inputCropH;
+    }
 
     if (m_jpegEnc.setInBuf((int *)&(yuvBuf.fd), (int *)yuvBuf.size)) {
         CLOGE("ERR(%s):m_jpegEnc.setInBuf() fail", __FUNCTION__);

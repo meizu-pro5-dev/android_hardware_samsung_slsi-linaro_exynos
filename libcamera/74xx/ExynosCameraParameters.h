@@ -1098,6 +1098,30 @@ public:
 #endif
 
     int32_t             getReprocessingBayerMode(void);
+    int                 getHDRDelay(void) { return HDR_DELAY; }
+    int                 getReprocessingBayerHoldCount(void) { return REPROCESSING_BAYER_HOLD_COUNT; }
+
+    /* common_v2 MCPipe/Pipes2 contract not present in the published 74xx
+     * snapshot. These are conservative m86 defaults backed by the same
+     * ExynosCameraConfig constants used by the sibling SLSI HAL1 trees. */
+    int                 getHwPictureFormat(void) { return getPictureFormat(); }
+    void                getHwVraInputSize(int *w, int *h) { getHwPreviewSize(w, h); }
+    int                 getHwVraInputFormat(void) { return getHwPreviewFormat(); }
+    int                 getPerFrameControlPipe(void) { return PERFRAME_CONTROL_PIPE; }
+    int                 getPerFrameControlReprocessingPipe(void) { return PERFRAME_CONTROL_REPROCESSING_PIPE; }
+    int                 getPerFrameInfo3AA(void) { return PERFRAME_INFO_3AA; }
+    int                 getPerFrameInfoIsp(void) { return PERFRAME_INFO_ISP; }
+    int                 getPerFrameInfoDis(void) { return PERFRAME_INFO_DIS; }
+    int                 getPerFrameInfoReprocessingPure3AA(void) { return PERFRAME_INFO_PURE_REPROCESSING_3AA; }
+    int                 getPerFrameInfoReprocessingPureIsp(void) { return PERFRAME_INFO_PURE_REPROCESSING_ISP; }
+    int                 getScalerNodeNumPicture(void) { return PICTURE_GSC_NODE_NUM; }
+    bool                getSetFileCtlMode(void) { return true; }
+    bool                getSetFileCtl3AA(void) { return SET_SETFILE_BY_SET_CTRL_3AA; }
+    bool                getSetFileCtlISP(void) { return SET_SETFILE_BY_SET_CTRL_ISP; }
+    bool                getSetFileCtlSCP(void) { return SET_SETFILE_BY_SET_CTRL_SCP; }
+    bool                isUseThumbnailHWFC(void) { return USE_JPEG_HWFC; }
+    bool                isUseEarlyFrameReturn(void) { return false; }
+    bool                isOwnScc(int cameraId) { return (cameraId == CAMERA_ID_BACK) ? MAIN_CAMERA_HAS_OWN_SCC : FRONT_CAMERA_HAS_OWN_SCC; }
 
     void                setAdaptiveCSCRecording(bool enable);
     bool                getAdaptiveCSCRecording(void);

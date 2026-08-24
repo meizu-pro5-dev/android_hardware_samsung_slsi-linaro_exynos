@@ -210,6 +210,14 @@ int ExynosJpegEncoderForCamera::setSize(int w, int h)
     return m_jpegMain->setSize(w, h);
 }
 
+int ExynosJpegEncoderForCamera::setInputCrop(int x, int y, int width, int height)
+{
+    if (m_flagCreate == false)
+        return ERROR_NOT_YET_CREATED;
+
+    return m_jpegMain->setInputCrop(x, y, width, height);
+}
+
 
 int ExynosJpegEncoderForCamera::setQuality(int quality)
 {

@@ -118,8 +118,6 @@ done:
 
 status_t ExynosCameraGraphicBufferAllocator::free(int index)
 {
-    int ret = 0;
-
     if (m_flagGraphicBufferAlloc[index] == false)
         return NO_ERROR;
 

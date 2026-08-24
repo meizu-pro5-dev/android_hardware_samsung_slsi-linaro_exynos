@@ -6121,10 +6121,17 @@ status_t ExynosCamera::m_startPreviewInternal(void)
                 m_setupEntity(PIPE_3AA, newFrame);
 
                 if (m_exynosCameraParameters->is3aaIspOtf() == true) {
-                    m_previewFrameFactory->setFrameDoneQToPipe(m_pipeFrameDoneQ, PIPE_3AA);
-
                     if (m_exynosCameraParameters->getTpuEnabledMode() == true) {
+                        m_previewFrameFactory->setFrameDoneQToPipe(m_pipeFrameDoneQ, PIPE_3AA);
                         m_previewFrameFactory->setOutputFrameQToPipe(m_pipeFrameDoneQ, PIPE_DIS);
+                    } else {
+                        /* Full 3AA/ISP OTF has no downstream pipe for
+                         * m_initPipelines() to connect.  With early frame
+                         * return disabled, route the completed MCPipe frame
+                         * through its mandatory output queue only.  Pointing
+                         * both queues at m_pipeFrameDoneQ would enqueue and
+                         * release the same frame twice. */
+                        m_previewFrameFactory->setOutputFrameQToPipe(m_pipeFrameDoneQ, PIPE_3AA);
                     }
                 } else {
                     m_previewFrameFactory->setFrameDoneQToPipe(m_pipeFrameDoneQ, PIPE_3AA);
@@ -6702,6 +6709,12 @@ status_t ExynosCamera::m_startRecordingInternal(void)
     if (m_doCscRecording == true) {
         int recPipeId = PIPE_GSC_VIDEO;
 
+        /* ExynosCameraPipeGSC requires its completion queue before its
+         * worker is started. Per-frame setup also installs this queue, but
+         * that happens after startThread() and makes the first start fail. */
+        m_previewFrameFactory->setOutputFrameQToPipe(m_recordingQ,
+                                                      recPipeId);
+
         m_previewFrameFactory->startThread(recPipeId);
 
         if (m_recordingQ->getSizeOfProcessQ() > 0) {
@@ -7146,10 +7159,14 @@ bool ExynosCamera::m_mainThreadQSetup3AA()
     }
 
     if (m_exynosCameraParameters->is3aaIspOtf() == true) {
-        m_previewFrameFactory->setFrameDoneQToPipe(m_pipeFrameDoneQ, pipeId_3AA);
-
-        if (m_exynosCameraParameters->getTpuEnabledMode() == true)
+        if (m_exynosCameraParameters->getTpuEnabledMode() == true) {
+            m_previewFrameFactory->setFrameDoneQToPipe(m_pipeFrameDoneQ, pipeId_3AA);
             m_previewFrameFactory->setOutputFrameQToPipe(m_pipeFrameDoneQ, pipeId_DIS);
+        } else {
+            /* Keep subsequent full-OTF frames on the same single completion
+             * path selected for the initial prepared frames above. */
+            m_previewFrameFactory->setOutputFrameQToPipe(m_pipeFrameDoneQ, pipeId_3AA);
+        }
     } else {
         m_previewFrameFactory->setFrameDoneQToPipe(m_pipeFrameDoneQ, pipeId_3AA);
 
@@ -7857,6 +7874,12 @@ status_t ExynosCamera::m_handlePreviewFrame(ExynosCameraFrame *frame)
         newFrame = m_frameMgr->createFrame(m_exynosCameraParameters, 0);
         m_mainSetupQ[INDEX(entity->getPipeId())]->pushProcessQ(&newFrame);
 
+        if (m_exynosCameraParameters->is3aaIspOtf() == true &&
+            m_exynosCameraParameters->getTpuEnabledMode() == false) {
+            /* Full OTF carries the SCP capture node inside PIPE_3AA. */
+            goto handle_full_otf_scp;
+        }
+
         break;
     case PIPE_3AC:
     case PIPE_FLITE:
@@ -8076,6 +8099,7 @@ status_t ExynosCamera::m_handlePreviewFrame(ExynosCameraFrame *frame)
          */
 
     case PIPE_SCP:
+handle_full_otf_scp:
         /* Face detection */
         if (!m_exynosCameraParameters->getHighSpeedRecording()
             && frame->getFrameState() != FRAME_STATE_SKIPPED) {

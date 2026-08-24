@@ -497,7 +497,7 @@ int ExynosCameraFrameFactory::getRunningFrameCount(uint32_t pipeId)
     int runningFrameCount = 0;
     CLOGI("INFO(%s[%d]):", __FUNCTION__, __LINE__);
 
-    runningFrameCount = m_pipes[pipeId]->m_getRunningFrameCount();
+    runningFrameCount = m_pipes[pipeId]->getRunningFrameCount();
 
     return runningFrameCount;
 }
