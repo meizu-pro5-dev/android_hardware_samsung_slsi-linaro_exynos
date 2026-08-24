@@ -117,8 +117,6 @@ done:
 
 status_t ExynosCameraGraphicBufferAllocator::free(int index)
 {
-    int ret = 0;
-
     if (m_flagGraphicBufferAlloc[index] == false)
         return NO_ERROR;
 
@@ -163,7 +161,7 @@ sp<GraphicBuffer> ExynosCameraGraphicBufferAllocator::m_alloc(int index,
 
     if (planeCount == 1) {
         m_privateHandle[index] = new private_handle_t(fdArr[0], bufSize[0], grallocUsage, width, height,
-            halPixelFormat, halPixelFormat, halPixelFormat, width, height, 0);
+            halPixelFormat, static_cast<uint64_t>(halPixelFormat), halPixelFormat, stride, height, 0);
 
         m_privateHandle[index]->base = (uint64_t)bufAddr[0];
         m_privateHandle[index]->offset = 0;
@@ -175,7 +173,7 @@ sp<GraphicBuffer> ExynosCameraGraphicBufferAllocator::m_alloc(int index,
     ALOGV("DEBUG(%s[%d]):new GraphicBuffer(bufAddr(%p), width(%d), height(%d), halPixelFormat(%d), grallocUsage(%d), stride(%d), m_privateHandle[%d](%p), false)",
             __FUNCTION__, __LINE__, bufAddr[0], width, height, halPixelFormat, grallocUsage, stride, index, m_privateHandle[index]);
 
-    m_graphicBuffer[index] = new GraphicBuffer(width, height, halPixelFormat, grallocUsage, stride, (native_handle_t*)m_privateHandle[index], false);
+    m_graphicBuffer[index] = new GraphicBuffer(width, height, static_cast<PixelFormat>(halPixelFormat), 1, grallocUsage, stride, (native_handle_t*)m_privateHandle[index], false);
 
     m_flagGraphicBufferAlloc[index] = true;
 

@@ -187,7 +187,8 @@ status_t ExynosCameraFrameReprocessingFactory::create(__unused bool active)
 ExynosCameraFrame * ExynosCameraFrameReprocessingFactory::createNewFrame(void)
 {
     int ret = 0;
-    ExynosCameraFrameEntity *newEntity[INDEX(MAX_PIPE_NUM_REPROCESSING)] = {0};
+    ExynosCameraFrameEntity *newEntity[INDEX(MAX_PIPE_NUM_REPROCESSING)];
+    memset(newEntity, 0, sizeof(newEntity));
     ExynosCameraFrame *frame =  m_frameMgr->createFrame(m_parameters, m_frameCount, FRAME_TYPE_REPROCESSING);
     int requestEntityCount = 0;
     int curShotMode = 0;

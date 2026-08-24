@@ -64,6 +64,7 @@ enum SIZE_LUT_INDEX {
 #include "ExynosCameraSizeTable2P2_FHD.h"
 #include "ExynosCameraSizeTable2T2_WQHD.h"
 #include "ExynosCameraSizeTableIMX240_2P2_WQHD.h"
+#include "ExynosCameraSizeTableIMX230.h"
 #include "ExynosCameraSizeTable2P8_WQHD.h"
 #endif
 #include "ExynosCameraSizeTable2P2_12M.h"

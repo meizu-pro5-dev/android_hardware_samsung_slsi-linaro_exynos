@@ -152,7 +152,7 @@ status_t ExynosCameraNodeJpegHAL::open(int videoNodeNum, bool useThumbnailHWFC)
     snprintf(node_name, sizeof(node_name), "%s%d", NODE_PREFIX, videoNodeNum);
 
     if (m_jpegEncoder == NULL) {
-        m_jpegEncoder = new ExynosJpegEncoderForCamera(useThumbnailHWFC);
+        m_jpegEncoder = new ExynosJpegEncoderForCamera();
         if (m_jpegEncoder == NULL) {
             CLOGE("ERR(%s[%d]):Cannot create ExynosJpegEncoderForCamera class",
                     __FUNCTION__, __LINE__);
@@ -558,7 +558,7 @@ status_t ExynosCameraNodeJpegHAL::putBuffer(ExynosCameraBuffer *buf)
             ret = m_jpegEncoder->setInBuf((int *)&(buf->fd), (int *)buf->size);
             break;
         case FIMC_IS_VIDEO_HWFC_THUMB_NUM:
-            ret = m_jpegEncoder->setInBuf2((int *)&(buf->fd), (int *)buf->size);
+            ret = m_jpegEncoder->setInBuf((int *)&(buf->fd), (int *)buf->size);
             break;
         default:
             CLOGE("ERR(%s[%d]):Invalid node num(%d)", __FUNCTION__, __LINE__, ret);
@@ -637,7 +637,7 @@ status_t ExynosCameraNodeJpegHAL::getBuffer(ExynosCameraBuffer *buf, int *dqInde
                     __FUNCTION__, __LINE__, m_dstBuffer.index);
             jpegSize = m_jpegEncoder->WaitForCompression();
             if (jpegSize < 0) {
-                CLOGE("ERR(%s[%d]):Failed to JPEG Encoding. bufferIndex %d jpegSize %ld",
+                CLOGE("ERR(%s[%d]):Failed to JPEG Encoding. bufferIndex %d jpegSize %zd",
                         __FUNCTION__, __LINE__, m_dstBuffer.index, jpegSize);
                 ret = INVALID_OPERATION;
             }

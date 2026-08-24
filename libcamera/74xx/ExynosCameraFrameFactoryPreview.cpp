@@ -584,6 +584,7 @@ status_t ExynosCameraFrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame 
 {
     camera2_node_group node_group_info_3aa, node_group_info_isp, node_group_info_dis;
     int zoom = m_parameters->getZoomLevel();
+    float zoomRatio = m_parameters->getZoomRatio(zoom) / 1000.0f;
     int previewW = 0, previewH = 0;
     int pictureW = 0, pictureH = 0;
     ExynosRect bnsSize;       /* == bayerCropInputSize */
@@ -661,7 +662,8 @@ status_t ExynosCameraFrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame 
         bayerCropSize,
         bdsSize,
         previewW, previewH,
-        pictureW, pictureH);
+        pictureW, pictureH,
+        zoomRatio);
 
     ExynosCameraNodeGroupISP::updateNodeGroupInfo(
         m_cameraId,
@@ -670,7 +672,8 @@ status_t ExynosCameraFrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame 
         bdsSize,
         previewW, previewH,
         pictureW, pictureH,
-        dis);
+        dis,
+        zoomRatio);
 
     ExynosCameraNodeGroupDIS::updateNodeGroupInfo(
         m_cameraId,
@@ -679,7 +682,8 @@ status_t ExynosCameraFrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame 
         bdsSize,
         previewW, previewH,
         pictureW, pictureH,
-        dis);
+        dis,
+        zoomRatio);
 
     frame->storeNodeGroupInfo(&node_group_info_3aa, PERFRAME_INFO_3AA, zoom);
     frame->storeNodeGroupInfo(&node_group_info_isp, PERFRAME_INFO_ISP, zoom);

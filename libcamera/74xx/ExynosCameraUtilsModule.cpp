@@ -30,7 +30,8 @@ void updateNodeGroupInfoMainPreview(
         ExynosRect bayerCropSize,
         ExynosRect bdsSize,
         int previewW, int previewH,
-        __unused int pictureW, __unused int pictureH)
+        __unused int pictureW, __unused int pictureH,
+        float zoomRatio)
 {
     ALOGV("Leader before (%d, %d, %d, %d)(%d, %d, %d, %d)(%d %d)",
         node_group_info_3aa->leader.input.cropRegion[0],
@@ -108,6 +109,29 @@ void updateNodeGroupInfoMainPreview(
         node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].input.cropRegion[2] = node_group_info_isp->leader.output.cropRegion[2];
         node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].input.cropRegion[3] = node_group_info_isp->leader.output.cropRegion[3];
     }
+
+#ifdef CAMERA_GED_FEATURE
+    /* Exynos7420 becomes unstable when live zoom repeatedly changes the 3AA
+     * Bayer geometry.  Keep 3AA/BDS fixed and apply rear-preview zoom as a
+     * centered crop on the already configured SCP capture scaler. */
+    if (cameraId == CAMERA_ID_BACK && zoomRatio > 1.0f) {
+        int sourceW = node_group_info_isp->leader.output.cropRegion[2];
+        int sourceH = node_group_info_isp->leader.output.cropRegion[3];
+        int cropW = ALIGN_UP((int)((float)sourceW / zoomRatio), CAMERA_BCROP_ALIGN);
+        int cropH = ALIGN_UP((int)((float)sourceH / zoomRatio), 2);
+
+        cropW = (cropW < sourceW) ? cropW : sourceW;
+        cropH = (cropH < sourceH) ? cropH : sourceH;
+
+        node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].input.cropRegion[0] =
+            ALIGN_DOWN((sourceW - cropW) >> 1, 2);
+        node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].input.cropRegion[1] =
+            ALIGN_DOWN((sourceH - cropH) >> 1, 2);
+        node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].input.cropRegion[2] = cropW;
+        node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].input.cropRegion[3] = cropH;
+    }
+#endif
+
     node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].output.cropRegion[0] = 0;
     node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].output.cropRegion[1] = 0;
     node_group_info_isp->capture[PERFRAME_BACK_SCP_POS].output.cropRegion[2] = previewW;
@@ -406,7 +430,8 @@ void ExynosCameraNodeGroup::updateNodeGroupInfo(
             bayerCropSize,
             bdsSize,
             previewW, previewH,
-            pictureW, pictureH);
+            pictureW, pictureH,
+            1.0f);
     } else {
         updateNodeGroupInfoFront(
             cameraId,
@@ -491,7 +516,8 @@ void ExynosCameraNodeGroup3AA::updateNodeGroupInfo(
         ExynosRect bayerCropSize,
         ExynosRect bdsSize,
         int previewW, int previewH,
-        int pictureW, int pictureH)
+        int pictureW, int pictureH,
+        float zoomRatio)
 {
     camera2_node_group node_group_info_isp;
     memset(&node_group_info_isp, 0x0, sizeof(camera2_node_group));
@@ -504,7 +530,8 @@ void ExynosCameraNodeGroup3AA::updateNodeGroupInfo(
             bayerCropSize,
             bdsSize,
             previewW, previewH,
-            pictureW, pictureH);
+            pictureW, pictureH,
+            zoomRatio);
     } else {
         updateNodeGroupInfoFront(
             cameraId,
@@ -526,7 +553,8 @@ void ExynosCameraNodeGroupISP::updateNodeGroupInfo(
         ExynosRect bdsSize,
         int previewW, int previewH,
         int pictureW, int pictureH,
-        bool dis)
+        bool dis,
+        float zoomRatio)
 {
     camera2_node_group node_group_info_3aa;
     memset(&node_group_info_3aa, 0x0, sizeof(camera2_node_group));
@@ -547,7 +575,8 @@ void ExynosCameraNodeGroupISP::updateNodeGroupInfo(
             bayerCropSize,
             bdsSize,
             ispW, ispH,
-            pictureW, pictureH);
+            pictureW, pictureH,
+            zoomRatio);
     } else {
         updateNodeGroupInfoFront(
             cameraId,
@@ -569,7 +598,8 @@ void ExynosCameraNodeGroupDIS::updateNodeGroupInfo(
         ExynosRect bdsSize,
         int previewW, int previewH,
         int pictureW, int pictureH,
-        bool dis)
+        bool dis,
+        float zoomRatio)
 {
     camera2_node_group node_group_info_3aa;
     memset(&node_group_info_3aa, 0x0, sizeof(camera2_node_group));
@@ -582,7 +612,8 @@ void ExynosCameraNodeGroupDIS::updateNodeGroupInfo(
             bayerCropSize,
             bdsSize,
             previewW, previewH,
-            pictureW, pictureH);
+            pictureW, pictureH,
+            zoomRatio);
 
     } else {
         updateNodeGroupInfoFront(

@@ -20,6 +20,9 @@
 #include <ui/Fence.h>
 
 #include "ExynosCamera3.h"
+#ifdef M86_NATIVE_HAL3
+#include "ExynosCamera3FrameFactoryPreviewM86.h"
+#endif
 
 namespace android {
 
@@ -3354,7 +3357,11 @@ status_t ExynosCamera3::m_constructFrameFactory(void)
     for(int i = 0; i < FRAME_FACTORY_TYPE_MAX; i++)
         m_frameFactory[i] = NULL;
 
+#ifdef M86_NATIVE_HAL3
+    factory = new ExynosCamera3FrameFactoryPreviewM86(m_cameraId, m_parameters);
+#else
     factory = new ExynosCamera3FrameFactoryPreview(m_cameraId, m_parameters);
+#endif
     factory->setFrameCreateHandler(&ExynosCamera3::m_previewframeHandler);
     m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW] = factory;
     m_frameFactory[FRAME_FACTORY_TYPE_RECORDING_PREVIEW] = factory;

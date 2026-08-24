@@ -884,8 +884,8 @@ status_t ExynosCameraPipe3AA_ISP::startThread(void)
         return INVALID_OPERATION;
     }
 
-    m_mainThread->run();
-    m_ispThread->run();
+    m_mainThread->run("ExynosCameraPipe3AA_ISP-main", PRIORITY_DEFAULT, 0);
+    m_ispThread->run("ExynosCameraPipe3AA_ISP-isp", PRIORITY_DEFAULT, 0);
 
     CLOGI("INFO(%s[%d]):startThread is succeed (%d)", __FUNCTION__, __LINE__, getPipeId());
 

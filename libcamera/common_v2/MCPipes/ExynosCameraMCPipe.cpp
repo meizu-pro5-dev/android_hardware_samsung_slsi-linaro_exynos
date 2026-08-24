@@ -2241,6 +2241,7 @@ status_t ExynosCameraMCPipe::m_updateMetadataFromFrame(ExynosCameraFrame *frame,
                 m_parameters->getPreviewBdsSize(&bdsSize);
                 m_parameters->getHwPreviewSize(&previewW, &previewH);
                 m_parameters->getVideoSize(&videoW, &videoH);
+                float zoomRatio = m_parameters->getZoomRatio(zoomParamInfo) / 1000.0f;
 
                 ExynosCameraNodeGroup3AA::updateNodeGroupInfo(
                         m_cameraId,
@@ -2249,6 +2250,7 @@ status_t ExynosCameraMCPipe::m_updateMetadataFromFrame(ExynosCameraFrame *frame,
                         bdsSize,
                         previewW, previewH,
                         videoW, videoH);
+                (void)zoomRatio;
 
                 ExynosCameraNodeGroupISP::updateNodeGroupInfo(
                         m_cameraId,

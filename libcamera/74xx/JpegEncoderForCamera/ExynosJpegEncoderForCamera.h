@@ -81,9 +81,12 @@ public :
 
     bool   flagCreate();
     int     create(void);
+    void    EnableHWFC(void) {}
+    void    setExtScalerNum(__unused int scalerNum) {}
     int     destroy(void);
 
     int     setSize(int w, int h);
+    int     setInputCrop(int x, int y, int width, int height);
     int     setQuality(int quality);
     int     setQuality(const unsigned char q_table[]);
     int     setColorFormat(int colorFormat);

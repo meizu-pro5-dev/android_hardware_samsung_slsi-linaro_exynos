@@ -41,7 +41,8 @@ void updateNodeGroupInfoMainPreview(
         ExynosRect bayerCropSize,
         ExynosRect bdsSize,
         int previewW, int previewH,
-        int pictureW, int pictureH);
+        int pictureW, int pictureH,
+        float zoomRatio = 1.0f);
 
 void updateNodeGroupInfoReprocessing(
         int cameraId,
@@ -108,7 +109,8 @@ public:
         ExynosRect bayerCropSize,
         ExynosRect bdsSize,
         int previewW, int previewH,
-        int pictureW, int pictureH);
+        int pictureW, int pictureH,
+        float zoomRatio = 1.0f);
 };
 
 class ExynosCameraNodeGroupISP : public ExynosCameraNodeGroup {
@@ -125,7 +127,8 @@ public:
         ExynosRect bdsSize,
         int previewW, int previewH,
         int pictureW, int pictureH,
-        bool dis);
+        bool dis,
+        float zoomRatio = 1.0f);
 };
 
 class ExynosCameraNodeGroupDIS : public ExynosCameraNodeGroup {
@@ -142,10 +145,10 @@ public:
         ExynosRect bdsSize,
         int previewW, int previewH,
         int pictureW, int pictureH,
-        bool dis = false);
+        bool dis = false,
+        float zoomRatio = 1.0f);
 };
 
 }; /* namespace android */
 
 #endif
-
