@@ -224,6 +224,10 @@ private:
     ExynosCameraRequest*    m_popResult(CameraMetadata &request, uint32_t frameCount);
     bool        m_needNotify(ExynosCameraRequest *request);
     void        m_updateCurrentShot(void);
+#ifdef M86_NATIVE_HAL3
+    status_t    m_completeRequestWithErrorM86(uint32_t frameCount);
+    status_t    m_completePendingRequestsWithErrorM86(void);
+#endif
 
     /* helper functions for configuration options */
     uint32_t    m_getBayerPipeId(void);
@@ -310,6 +314,10 @@ private:
     bool                            m_flushWaitEnable;
     bool                            m_factoryStartFlag;
     bool                            m_flushFlag;
+#ifdef M86_NATIVE_HAL3
+    bool                            m_flushInProgress;
+    uint32_t                        m_m86Generation;
+#endif
     bool                            m_flagStartFrameFactory;
     bool                            m_flagStartReprocessingFrameFactory;
     bool                            m_flagBayerRequest;

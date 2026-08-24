@@ -1919,6 +1919,25 @@ uint32_t ExynosCameraRequestManager::getServiceRequestCount(void)
     return m_serviceRequests[EXYNOS_REQUEST_TYPE::PREVIEW].size();
 }
 
+status_t ExynosCameraRequestManager::getRunningRequestFrameCounts(
+        List<uint32_t> *frameCounts)
+{
+    if (frameCounts == NULL)
+        return BAD_VALUE;
+
+    Mutex::Autolock lock(m_requestLock);
+    frameCounts->clear();
+    RequestInfoMapIterator iter =
+            m_runningRequests[EXYNOS_REQUEST_TYPE::PREVIEW].begin();
+    while (iter != m_runningRequests[EXYNOS_REQUEST_TYPE::PREVIEW].end()) {
+        if (iter->second != NULL)
+            frameCounts->push_back(iter->second->getFrameCount());
+        ++iter;
+    }
+
+    return NO_ERROR;
+}
+
 ExynosCameraRequest* ExynosCameraRequestManager::createServiceRequest()
 {
     status_t ret = NO_ERROR;
@@ -1995,12 +2014,41 @@ status_t ExynosCameraRequestManager::flush()
 {
     status_t ret = NO_ERROR;
 
+#ifdef M86_NATIVE_HAL3
+    /* The donor implementation only cleared pointer containers.  Native3
+     * repeatedly opens and flushes during bring-up, so release every request
+     * object before resetting the maps. */
+    m_requestLock.lock();
+    for (int i = 0 ; i < EXYNOS_REQUEST_TYPE::MAX ; i++) {
+        RequestInfoListIterator serviceIter = m_serviceRequests[i].begin();
+        while (serviceIter != m_serviceRequests[i].end()) {
+            ExynosCameraRequest *request = *serviceIter++;
+            if (request != NULL)
+                m_delete(request);
+        }
+
+        RequestInfoMapIterator runningIter = m_runningRequests[i].begin();
+        while (runningIter != m_runningRequests[i].end()) {
+            ExynosCameraRequest *request = runningIter->second;
+            ++runningIter;
+            if (request != NULL)
+                m_delete(request);
+        }
+
+        m_serviceRequests[i].clear();
+        m_runningRequests[i].clear();
+    }
+    m_requestLock.unlock();
+#else
     for (int i = 0 ; i < EXYNOS_REQUEST_TYPE::MAX ; i++) {
         m_serviceRequests[i].clear();
         m_runningRequests[i].clear();
     }
+#endif
 
+    m_requestFrameCountMapLock.lock();
     m_requestFrameCountMap.clear();
+    m_requestFrameCountMapLock.unlock();
 
     if (m_callbackSequencer != NULL)
         m_callbackSequencer->flush();

@@ -418,6 +418,7 @@ public:
     status_t                       getPreviousShot(struct camera2_shot_ext *pre_shot_ext);
     uint32_t                       getRequestCount(void);
     uint32_t                       getServiceRequestCount(void);
+    status_t                       getRunningRequestFrameCounts(List<uint32_t> *frameCounts);
     void                           callbackSequencerLock();
     void                           callbackSequencerUnlock();
 
