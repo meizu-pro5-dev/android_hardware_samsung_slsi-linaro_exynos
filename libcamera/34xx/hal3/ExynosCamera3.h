@@ -264,6 +264,7 @@ private:
     ExynosCameraBufferManager               *m_fliteBufferMgr;
     ExynosCameraBufferManager               *m_3aaBufferMgr;
     ExynosCameraBufferManager               *m_ispBufferMgr;
+    ExynosCameraBufferManager               *m_hwDisBufferMgr;
     ExynosCameraBufferManager               *m_internalScpBufferMgr;
     ExynosCameraBufferManager               *m_vraBufferMgr;
     ExynosCameraBufferManager               *m_gscBufferMgr;
@@ -365,6 +366,9 @@ private:
 
     sp<mainCameraThread>            m_previewStream3AAThread;
     bool                            m_previewStream3AAPipeThreadFunc(void);
+
+    sp<mainCameraThread>            m_previewStreamDISThread;
+    bool                            m_previewStreamDISPipeThreadFunc(void);
 
     sp<mainCameraThread>            m_previewStreamISPThread;
     bool                            m_previewStreamISPPipeThreadFunc(void);

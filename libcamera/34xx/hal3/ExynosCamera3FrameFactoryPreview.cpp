@@ -1060,7 +1060,11 @@ status_t ExynosCamera3FrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame
         /* ISPP */
         if (m_requestISPP == true) {
             perFramePos = (m_cameraId == CAMERA_ID_BACK) ? PERFRAME_BACK_ISPP_POS : PERFRAME_FRONT_ISPP_POS;
+#ifdef M86_NATIVE_HAL3
+            node_group_info_3aa.capture[perFramePos].request = frame->getRequest(PIPE_ISPP);
+#else
             node_group_info_isp.capture[perFramePos].request = frame->getRequest(PIPE_ISPP);
+#endif
         }
 
         /* SCP */
