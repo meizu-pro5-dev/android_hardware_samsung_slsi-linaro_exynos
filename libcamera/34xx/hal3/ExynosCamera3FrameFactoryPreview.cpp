@@ -1016,13 +1016,7 @@ status_t ExynosCamera3FrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame
     m_parameters->getPictureSize(&pictureW, &pictureH);
     m_parameters->getPreviewBayerCropSize(&bnsSize, &bayerCropSize);
     m_parameters->getPreviewBdsSize(&bdsSize);
-#ifdef M86_NATIVE_HAL3
-    /* video150 is an always-on inline stage on the PRO 5 graph. This does
-     * not mean Android HW video stabilization is advertised or enabled. */
-    tpu = true;
-#else
     tpu = m_parameters->getTpuEnabledMode();
-#endif
     dis = m_parameters->getHWVdisMode();
 
     memset(&node_group_info_3aa, 0x0, sizeof(camera2_node_group));
@@ -1060,11 +1054,7 @@ status_t ExynosCamera3FrameFactoryPreview::m_fillNodeGroupInfo(ExynosCameraFrame
         /* ISPP */
         if (m_requestISPP == true) {
             perFramePos = (m_cameraId == CAMERA_ID_BACK) ? PERFRAME_BACK_ISPP_POS : PERFRAME_FRONT_ISPP_POS;
-#ifdef M86_NATIVE_HAL3
-            node_group_info_3aa.capture[perFramePos].request = frame->getRequest(PIPE_ISPP);
-#else
             node_group_info_isp.capture[perFramePos].request = frame->getRequest(PIPE_ISPP);
-#endif
         }
 
         /* SCP */
