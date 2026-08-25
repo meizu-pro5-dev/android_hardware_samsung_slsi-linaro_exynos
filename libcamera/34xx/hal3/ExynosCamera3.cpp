@@ -208,12 +208,12 @@ status_t  ExynosCamera3::m_setConfigInform() {
     exynosConfig.info[CONFIG_MODE::NORMAL].pipeInfo.prepare[PIPE_3AA] = PIPE_3AA_PREPARE_COUNT;
 
 #ifdef M86_NATIVE_HAL3
-    /* PRO 5 stage-1 hardware baseline: one 3AA owner, always-on 30C and
-     * twelve internal SCP NV21M buffers.  Do not inherit VIDEO_MAX_FRAME
+    /* PRO 5 stage-1 hardware baseline: one 3AA owner, no Bayer capture, and
+     * twelve internal SCP NV21M buffers. Do not inherit VIDEO_MAX_FRAME
      * service-buffer sizing from the 34xx donor. */
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_sensor_buffers = 5;
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_3aa_buffers = 5;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_bayer_buffers = 5;
+    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_bayer_buffers = 0;
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_preview_buffers = 12;
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_request_preview_buffers = 12;
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_min_block_request = 4;
@@ -2076,12 +2076,6 @@ status_t ExynosCamera3::m_previewframeHandler(ExynosCameraRequest *request, Exyn
         break;
     }
 
-#ifdef M86_NATIVE_HAL3
-    /* Keep 30C alive from stage 1 so the MCPipe graph and buffer ownership do
-     * not change when dirty Bayer JPEG reprocessing is added later. */
-    targetfactory->setRequest(PIPE_3AC, true);
-#endif
-
     /* Setting DMA-out request flag based on stream configuration */
     bufferCnt = request->getNumOfOutputBuffer();
 
@@ -2132,6 +2126,14 @@ status_t ExynosCamera3::m_previewframeHandler(ExynosCameraRequest *request, Exyn
             break;
         }
     }
+
+#ifdef M86_NATIVE_HAL3
+    /* Stage 1 accepts preview only. Keep both Bayer DMA outputs disabled even
+     * if a donor reprocessing mode or an unsupported stream leaks through. */
+    targetfactory->setRequest(PIPE_FLITE, false);
+    targetfactory->setRequest(PIPE_3AC, false);
+    m_flagBayerRequest = false;
+#endif
 
     if (m_currentShot == NULL) {
         CLOGE2("m_currentShot is NULL. requestKey %d ret %d", request->getKey(), ret);
@@ -2674,9 +2676,6 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(__unused ExynosCameraRequest *r
                     taaBufferManager[factory->getNodeType(PIPE_3AC)] = m_yuvCaptureBufferMgr;
 
                 taaBufferManager[factory->getNodeType(PIPE_SCP)] = m_internalScpBufferMgr;
-#ifdef M86_NATIVE_HAL3
-                taaBufferManager[factory->getNodeType(PIPE_3AC)] = m_fliteBufferMgr;
-#endif
             }
         } else {
             taaBufferManager[factory->getNodeType(PIPE_3AA)] = m_3aaBufferMgr;
@@ -7336,30 +7335,6 @@ status_t ExynosCamera3::m_setBuffers(void)
         }
 #endif
     }
-
-#ifdef M86_NATIVE_HAL3
-    if (m_parameters->isFlite3aaOtf() == true) {
-#ifdef CAMERA_PACKED_BAYER_ENABLE
-        bytesPerLine[0] = ROUND_UP((sensorMaxW + sensorMarginW), 10) * 8 / 5;
-        planeSize[0] = bytesPerLine[0] * (sensorMaxH + sensorMarginH);
-#else
-        bytesPerLine[0] = (sensorMaxW + sensorMarginW) * 2;
-        planeSize[0] = (sensorMaxW + sensorMarginW) *
-                       (sensorMaxH + sensorMarginH) * 2;
-#endif
-        planeCount = 2;
-        maxBufferCount = m_exynosconfig->current->bufInfo.num_bayer_buffers;
-        ret = m_allocBuffers(m_fliteBufferMgr, planeCount, planeSize,
-                             bytesPerLine, maxBufferCount, maxBufferCount,
-                             type, true, false);
-        if (ret < 0) {
-            ALOGE("M86_NATIVE3_BUFFER 30C allocation failed count=%d ret=%d",
-                  maxBufferCount, ret);
-            return ret;
-        }
-        ALOGI("M86_NATIVE3_BUFFER 30C allocated count=%d", maxBufferCount);
-    }
-#endif
 
     /* Buffers of FLITE is given by service for ZSL*/
     // TODO: consider non-zsl case
