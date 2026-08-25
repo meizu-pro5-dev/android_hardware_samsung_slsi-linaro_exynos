@@ -439,6 +439,10 @@ enum processing_mode {
     PROCESSING_MODE_OFF = 1,
     PROCESSING_MODE_FAST,
     PROCESSING_MODE_HIGH_QUALITY
+#ifdef M86_NATIVE_HAL3
+    /* HAL3 request semantics; enum storage remains the 74xx 32-bit ABI. */
+    , PROCESSING_MODE_MINIMAL
+#endif
 };
 
 struct camera2_hotpixel_ctl {
@@ -894,7 +898,11 @@ enum aa_awbmode {
 
 enum aa_ae_precapture_trigger {
     AA_AE_PRECAPTURE_TRIGGER_IDLE = 0,
-    AA_AE_PRECAPTURE_TRIGGER_START,
+    AA_AE_PRECAPTURE_TRIGGER_START
+#ifdef M86_NATIVE_HAL3
+    /* Android Camera3 adds CANCEL=2 without changing the field layout. */
+    , AA_AE_PRECAPTURE_TRIGGER_CANCEL
+#endif
 };
 
 enum aa_afmode {
