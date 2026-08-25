@@ -61,7 +61,6 @@ ExynosCamera3::ExynosCamera3(int cameraId, camera_metadata_t **info):
     m_fliteBufferMgr= NULL;
     m_3aaBufferMgr = NULL;
     m_ispBufferMgr = NULL;
-    m_hwDisBufferMgr = NULL;
     m_yuvCaptureBufferMgr = NULL;
     m_vraBufferMgr = NULL;
     m_gscBufferMgr = NULL;
@@ -100,7 +99,6 @@ ExynosCamera3::ExynosCamera3(int cameraId, camera_metadata_t **info):
         case PIPE_FLITE:
         case PIPE_3AA:
         case PIPE_ISP:
-        case PIPE_DIS:
         case PIPE_VRA:
             m_pipeFrameDoneQ[i] = new frame_queue_t;
             break;
@@ -618,8 +616,6 @@ void ExynosCamera3::m_createManagers(void)
         m_createInternalBufferManager(&m_3aaBufferMgr, "3AA_IN_BUF");
     if (!m_ispBufferMgr)
         m_createInternalBufferManager(&m_ispBufferMgr, "ISP_IN_BUF");
-    if (!m_hwDisBufferMgr)
-        m_createInternalBufferManager(&m_hwDisBufferMgr, "HW_DIS_BUF");
     if (!m_yuvCaptureBufferMgr)
         m_createInternalBufferManager(&m_yuvCaptureBufferMgr, "YUV_CAPTURE_IN_BUF");
     if (!m_internalScpBufferMgr)
@@ -648,9 +644,6 @@ void ExynosCamera3::m_createThreads(void)
 
     m_previewStream3AAThread = new mainCameraThread(this, &ExynosCamera3::m_previewStream3AAPipeThreadFunc, "Preview3AAThread");
     CLOGD2("3AA Preview stream thread created");
-
-    m_previewStreamDISThread = new mainCameraThread(this, &ExynosCamera3::m_previewStreamDISPipeThreadFunc, "PreviewDISThread");
-    CLOGD2("DIS Preview stream thread created");
 
     m_previewStreamVRAThread = new mainCameraThread(this, &ExynosCamera3::m_previewStreamVRAPipeThreadFunc, "PreviewVRAThread");
     CLOGD2("VRA Preview stream thread created");
@@ -715,11 +708,6 @@ void ExynosCamera3::release()
     if (m_ispBufferMgr != NULL) {
         delete m_ispBufferMgr;
         m_ispBufferMgr = NULL;
-    }
-
-    if (m_hwDisBufferMgr != NULL) {
-        delete m_hwDisBufferMgr;
-        m_hwDisBufferMgr = NULL;
     }
 
     if (m_yuvCaptureBufferMgr != NULL) {
@@ -934,7 +922,6 @@ status_t ExynosCamera3::releaseDevice(void)
     m_monitorThread->requestExitAndWait();
     m_previewStreamBayerThread->requestExitAndWait();
     m_previewStream3AAThread->requestExitAndWait();
-    m_previewStreamDISThread->requestExitAndWait();
     m_previewStreamVRAThread->requestExitAndWait();
     m_duplicateBufferThread->requestExitAndWait();
     m_internalFrameThread->requestExitAndWait();
@@ -1734,7 +1721,6 @@ status_t ExynosCamera3::flush()
     m_previewStreamVRAThread->requestExitAndWait();
 #endif
     m_previewStream3AAThread->requestExitAndWait();
-    m_previewStreamDISThread->requestExitAndWait();
     m_previewStreamBayerThread->requestExitAndWait();
 
     /* Check queued requests from camera service */
@@ -1897,8 +1883,6 @@ status_t ExynosCamera3::flush()
         ret = m_putBuffers(m_fliteBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_3aaBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_3aaBufferMgr, bufIndex);
-    for (int bufIndex = 0; bufIndex < m_hwDisBufferMgr->getAllocatedBufferCount(); bufIndex++)
-        ret = m_putBuffers(m_hwDisBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_internalScpBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_internalScpBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_yuvCaptureBufferMgr->getAllocatedBufferCount(); bufIndex++)
@@ -2236,10 +2220,7 @@ status_t ExynosCamera3::m_previewframeHandler(ExynosCameraRequest *request, Exyn
         }
 
         m_setupEntity(PIPE_3AA, newFrame);
-#ifdef M86_NATIVE_HAL3
-        targetfactory->setFrameDoneQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
-        targetfactory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_DIS], PIPE_DIS);
-#elif defined(M86_NATIVE_HAL3_NO_VRA)
+#ifdef M86_NATIVE_HAL3_NO_VRA
         targetfactory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
 #else
         if (m_parameters->isMcscVraOtf() == true) {
@@ -2531,11 +2512,6 @@ status_t ExynosCamera3::m_createInternalFrameFunc(void)
     /* 2. Set DMA-out request flag into frame
      *                    3AP,   3AC,   ISP,   ISPP,  ISPC,  SCC,   DIS,   SCP */
     newFrame->setRequest(false, false, false, false, false, false, false, false);
-#ifdef M86_NATIVE_HAL3
-    newFrame->setRequest(PIPE_ISPP, true);
-    newFrame->setRequest(PIPE_DIS, true);
-    newFrame->setRequest(PIPE_SCP, true);
-#endif
 
     switch (m_parameters->getReprocessingBayerMode()) {
     case REPROCESSING_BAYER_MODE_PURE_ALWAYS_ON :
@@ -2607,10 +2583,7 @@ status_t ExynosCamera3::m_createInternalFrameFunc(void)
         factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_FLITE], PIPE_FLITE);
         factory->pushFrameToPipe(&newFrame, PIPE_FLITE);
     } else {
-#ifdef M86_NATIVE_HAL3
-        factory->setFrameDoneQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
-        factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_DIS], PIPE_DIS);
-#elif defined(M86_NATIVE_HAL3_NO_VRA)
+#ifdef M86_NATIVE_HAL3_NO_VRA
         factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
 #else
         if (m_parameters->isMcscVraOtf() == true) {
@@ -2661,15 +2634,31 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(__unused ExynosCameraRequest *r
             return ret;
         }
 
-#ifdef M86_NATIVE_HAL3
-        factory->setRequestISPP(true);
-        factory->setRequestDIS(true);
-        taaBufferManager[factory->getNodeType(PIPE_3AA)] = m_3aaBufferMgr;
-        taaBufferManager[factory->getNodeType(PIPE_ISPP)] = m_hwDisBufferMgr;
-        disBufferManager[factory->getNodeType(PIPE_DIS)] = m_hwDisBufferMgr;
-        disBufferManager[factory->getNodeType(PIPE_SCP)] = m_internalScpBufferMgr;
-#else
-        if (m_parameters->getTpuEnabledMode() == false) {
+        if (m_parameters->getTpuEnabledMode() == true) {
+#if 0
+            factory->setRequestISPP(true);
+            factory->setRequestDIS(true);
+
+            if (m_parameters->is3aaIspOtf() == true) {
+                taaBufferManager[factory->getNodeType(PIPE_3AA)] = m_3aaBufferMgr;
+                taaBufferManager[factory->getNodeType(PIPE_3AC)] = m_fliteBufferMgr;
+                taaBufferManager[factory->getNodeType(PIPE_ISPP)] = m_hwDisBufferMgr;
+
+                disBufferManager[factory->getNodeType(PIPE_DIS)] = m_hwDisBufferMgr;
+                disBufferManager[factory->getNodeType(PIPE_SCP)] = scpBufferMgr;
+            } else {
+                taaBufferManager[factory->getNodeType(PIPE_3AA)] = m_3aaBufferMgr;
+                taaBufferManager[factory->getNodeType(PIPE_3AC)] = m_fliteBufferMgr;
+                taaBufferManager[factory->getNodeType(PIPE_3AP)] = m_ispBufferMgr;
+
+                ispBufferManager[factory->getNodeType(PIPE_ISP)] = m_ispBufferMgr;
+                ispBufferManager[factory->getNodeType(PIPE_ISPP)] = m_hwDisBufferMgr;
+
+                disBufferManager[factory->getNodeType(PIPE_DIS)] = m_hwDisBufferMgr;
+                disBufferManager[factory->getNodeType(PIPE_SCP)] = scpBufferMgr;
+            }
+#endif
+        } else {
         factory->setRequestISPP(false);
         factory->setRequestDIS(false);
 
@@ -2696,8 +2685,7 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(__unused ExynosCameraRequest *r
             ispBufferManager[factory->getNodeType(PIPE_ISP)] = m_ispBufferMgr;
             ispBufferManager[factory->getNodeType(PIPE_SCP)] = m_internalScpBufferMgr;
         }
-        }
-#endif
+    }
 
 #ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_parameters->isMcscVraOtf() == false) {
@@ -2735,11 +2723,7 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(__unused ExynosCameraRequest *r
         }
     }
 
-#ifdef M86_NATIVE_HAL3
-    if (true) {
-#else
     if (m_parameters->getHWVdisMode()) {
-#endif
         for (int i = 0; i < MAX_NODE; i++) {
             /* If even one buffer slot is valid. call setBufferManagerToPipe() */
             if (disBufferManager[i] != NULL) {
@@ -2824,10 +2808,7 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(__unused ExynosCameraRequest *r
     }
 
     /* 5. Push the frame to 3AA */
-#ifdef M86_NATIVE_HAL3
-    factory->setFrameDoneQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
-    factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_DIS], PIPE_DIS);
-#elif defined(M86_NATIVE_HAL3_NO_VRA)
+#ifdef M86_NATIVE_HAL3_NO_VRA
     factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
 #else
     if (m_parameters->isMcscVraOtf() == true) {
@@ -3456,9 +3437,6 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
         m_mainThread->run(PRIORITY_URGENT_DISPLAY);
 
         m_previewStream3AAThread->run(PRIORITY_DEFAULT);
-#ifdef M86_NATIVE_HAL3
-        m_previewStreamDISThread->run(PRIORITY_DEFAULT);
-#endif
 #ifndef M86_NATIVE_HAL3_NO_VRA
         if (m_parameters->isMcscVraOtf() == false)
             m_previewStreamVRAThread->run(PRIORITY_DEFAULT);
@@ -4113,10 +4091,6 @@ status_t ExynosCamera3::m_getBufferManager(uint32_t pipeId, ExynosCameraBufferMa
         break;
     case PIPE_ISP:
         bufMgrList[0] = &m_ispBufferMgr;
-        bufMgrList[1] = &m_internalScpBufferMgr;
-        break;
-    case PIPE_DIS:
-        bufMgrList[0] = &m_hwDisBufferMgr;
         bufMgrList[1] = &m_internalScpBufferMgr;
         break;
     case PIPE_SCP:
@@ -6007,20 +5981,6 @@ bool ExynosCamera3::m_previewStreamISPPipeThreadFunc(void)
     return m_previewStreamFunc(newFrame, PIPE_ISP);
 }
 
-bool ExynosCamera3::m_previewStreamDISPipeThreadFunc(void)
-{
-    status_t ret = NO_ERROR;
-    ExynosCameraFrame *newFrame = NULL;
-
-    ret = m_pipeFrameDoneQ[PIPE_DIS]->waitAndPopProcessQ(&newFrame);
-    if (ret < 0) {
-        if (ret != TIMED_OUT)
-            CLOGE2("DIS wait and pop fail, ret(%d)", ret);
-        return true;
-    }
-    return m_previewStreamFunc(newFrame, PIPE_DIS);
-}
-
 bool ExynosCamera3::m_previewStreamVRAPipeThreadFunc(void)
 {
     status_t ret = 0;
@@ -6371,23 +6331,6 @@ status_t ExynosCamera3::m_handlePreviewFrame(ExynosCameraFrame *frame, int pipeI
                   m_m86Generation, frame->getFrameCount(), t3acBuffer.index, ret);
 #endif
         }
-#ifdef M86_NATIVE_HAL3
-        /* I0P is M2M: SCP belongs to the downstream DIS entity. */
-        if (frame->getRequest(PIPE_DIS) == true)
-            break;
-#endif
-    case PIPE_DIS:
-#ifdef M86_NATIVE_HAL3
-        ret = frame->getSrcBuffer(entity->getPipeId(), &buffer);
-        if (ret != NO_ERROR)
-            return ret;
-        if (buffer.index >= 0) {
-            ret = m_putBuffers(m_hwDisBufferMgr, buffer.index);
-            if (ret != NO_ERROR)
-                return ret;
-        }
-        /* DIS and SCP are nodes of the same MCPipe. */
-#endif
     case PIPE_SCP:
         ret = frame->getDstBuffer(entity->getPipeId(), &buffer, factory->getNodeType(PIPE_SCP));
         if (ret < 0) {
@@ -6965,8 +6908,6 @@ status_t ExynosCamera3::m_releaseBuffers(void)
         ret = m_putBuffers(m_fliteBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_3aaBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_3aaBufferMgr, bufIndex);
-    for (int bufIndex = 0; bufIndex < m_hwDisBufferMgr->getAllocatedBufferCount(); bufIndex++)
-        ret = m_putBuffers(m_hwDisBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_internalScpBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_internalScpBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_yuvCaptureBufferMgr->getAllocatedBufferCount(); bufIndex++)
@@ -6993,9 +6934,6 @@ status_t ExynosCamera3::m_releaseBuffers(void)
     }
     if (m_ispBufferMgr != NULL) {
         m_ispBufferMgr->deinit();
-    }
-    if (m_hwDisBufferMgr != NULL) {
-        m_hwDisBufferMgr->deinit();
     }
     if (m_internalScpBufferMgr != NULL) {
         m_internalScpBufferMgr->deinit();
@@ -7426,33 +7364,7 @@ status_t ExynosCamera3::m_setBuffers(void)
         }
     }
 
-#ifdef M86_NATIVE_HAL3
-    /* I0P(video132) capture buffers become DIS(video150) output buffers. */
-    {
-        ExynosRect bds = {0, };
-        m_parameters->getPreviewBdsSize(&bds);
-        memset(bytesPerLine, 0, sizeof(bytesPerLine));
-        memset(planeSize, 0, sizeof(planeSize));
-        bytesPerLine[0] = ALIGN_UP(bds.w, CAMERA_16PX_ALIGN) * 2;
-        planeSize[0] = ALIGN_UP(bds.w, CAMERA_16PX_ALIGN)
-                * ALIGN_UP(bds.h, CAMERA_16PX_ALIGN) * 2;
-        planeCount = 2;
-        bufferCount = m_exynosconfig->current->bufInfo.num_hwdis_buffers;
-        type = EXYNOS_CAMERA_BUFFER_ION_CACHED_TYPE;
-        ret = m_allocBuffers(m_hwDisBufferMgr, planeCount, planeSize,
-                bytesPerLine, bufferCount, bufferCount, type, true, false);
-        if (ret < 0) {
-            CLOGE2("m_hwDisBufferMgr alloc(%dx%d count=%d) failed",
-                    bds.w, bds.h, bufferCount);
-            return ret;
-        }
-    }
-#endif
-
     /* SCC */
-    type = EXYNOS_CAMERA_BUFFER_ION_NONCACHED_TYPE;
-    memset(bytesPerLine, 0, sizeof(bytesPerLine));
-    memset(planeSize, 0, sizeof(planeSize));
     /* planeSize[0] = ALIGN_UP(hwPictureW, GSCALER_IMG_ALIGN) * ALIGN_UP(hwPictureH, GSCALER_IMG_ALIGN) * 2; */
     planeSize[0] = sensorMaxW * sensorMaxH * 2;
     planeCount  = 2;
@@ -8453,28 +8365,6 @@ status_t ExynosCamera3::m_handleInternalFrame(ExynosCameraFrame *frame)
         }
 
         break;
-#ifdef M86_NATIVE_HAL3
-    case PIPE_DIS:
-        ret = frame->getSrcBuffer(entity->getPipeId(), &buffer);
-        if (ret != NO_ERROR)
-            return ret;
-        if (buffer.index >= 0) {
-            ret = m_putBuffers(m_hwDisBufferMgr, buffer.index);
-            if (ret != NO_ERROR)
-                return ret;
-        }
-
-        ret = frame->getDstBuffer(entity->getPipeId(), &buffer,
-                factory->getNodeType(PIPE_SCP));
-        if (ret != NO_ERROR)
-            return ret;
-        if (buffer.index >= 0) {
-            ret = m_putBuffers(m_internalScpBufferMgr, buffer.index);
-            if (ret != NO_ERROR)
-                return ret;
-        }
-        break;
-#endif
     case PIPE_VRA:
         ret = frame->getDstBuffer(entity->getPipeId(), &buffer);
         if (ret != NO_ERROR) {
