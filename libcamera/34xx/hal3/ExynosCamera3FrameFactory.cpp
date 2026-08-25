@@ -20,6 +20,9 @@
 #include <cutils/log.h>
 
 #include "ExynosCamera3FrameFactory.h"
+#ifdef M86_NATIVE_HAL3
+#include "ExynosCamera3HwCapsM86.h"
+#endif
 
 namespace android {
 
@@ -821,7 +824,15 @@ int ExynosCamera3FrameFactory::m_initFlitePipe(void)
     pipeInfo[nodeType].rectInfo = tempRect;
     pipeInfo[nodeType].bufInfo.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
     pipeInfo[nodeType].bufInfo.memory = V4L2_CAMERA_MEMORY_TYPE;
+#ifdef M86_NATIVE_HAL3
+    /* The m86 FLITE driver path is proven with five buffers.  MAX_BUFFERS
+     * makes the 34xx donor issue REQBUFS(32), which is both unnecessary for
+     * FLITE->3AA OTF and outside the product queue contract. */
+    pipeInfo[nodeType].bufInfo.count =
+            config->current->bufInfo.num_sensor_buffers;
+#else
     pipeInfo[nodeType].bufInfo.count = MAX_BUFFERS;
+#endif
     /* per frame info */
     pipeInfo[nodeType].perFrameNodeGroupInfo.perframeSupportNodeNum = 0;
     pipeInfo[nodeType].perFrameNodeGroupInfo.perFrameLeaderInfo.perFrameNodeType = PERFRAME_NODE_TYPE_NONE;
@@ -832,7 +843,16 @@ int ExynosCamera3FrameFactory::m_initFlitePipe(void)
         pipeInfo[nodeType].bytesPerPlane[0] = ROUND_UP((tempRect.fullW * 2), CAMERA_16PX_ALIGN);
         break;
     case V4L2_PIX_FMT_SBGGR12:
+#ifdef M86_NATIVE_HAL3
+        /* Match both the m86 kernel's get_plane_size_flite() contract and
+         * the working 74xx HAL1 path.  The generic 34xx 3/2 calculation is
+         * accepted by the driver, but is not the product-proven allocation
+         * stride for RAW10 carried in the BG12/PACK12 container. */
+        pipeInfo[nodeType].bytesPerPlane[0] =
+                ExynosCamera3HwCapsM86::fliteBytesPerLine(tempRect.fullW);
+#else
         pipeInfo[nodeType].bytesPerPlane[0] = ROUND_UP((tempRect.fullW * 3 / 2), CAMERA_16PX_ALIGN);
+#endif
         break;
     case V4L2_PIX_FMT_SBGGR10:
         pipeInfo[nodeType].bytesPerPlane[0] = ROUND_UP((tempRect.fullW * 5 / 4), CAMERA_16PX_ALIGN);
@@ -842,6 +862,13 @@ int ExynosCamera3FrameFactory::m_initFlitePipe(void)
         pipeInfo[nodeType].bytesPerPlane[0] = ROUND_UP((tempRect.fullW * 2), CAMERA_16PX_ALIGN);
         break;
     }
+
+#ifdef M86_NATIVE_HAL3
+    CLOGI("M86_NATIVE3_FORMAT FLITE %dx%d format=0x%x buffers=%d bytes=%u",
+          tempRect.fullW, tempRect.fullH, bayerFormat,
+          pipeInfo[nodeType].bufInfo.count,
+          pipeInfo[nodeType].bytesPerPlane[0]);
+#endif
 
     ret = m_pipes[INDEX(PIPE_FLITE)]->setupPipe(pipeInfo, m_sensorIds[INDEX(PIPE_FLITE)]);
     if (ret < 0) {

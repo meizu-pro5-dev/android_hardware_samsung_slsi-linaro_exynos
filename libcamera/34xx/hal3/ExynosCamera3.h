@@ -320,6 +320,11 @@ private:
 #ifdef M86_NATIVE_HAL3
     bool                            m_flushInProgress;
     uint32_t                        m_m86Generation;
+    status_t                        m_m86SetBuffersResult;
+    status_t                        m_m86FrameFactoryCreateResult;
+    status_t                        m_m86FrameFactoryStartResult;
+    bool                            m_m86BuffersReady;
+    bool                            m_m86PipesInitialized;
 #endif
     bool                            m_flagStartFrameFactory;
     bool                            m_flagStartReprocessingFrameFactory;
