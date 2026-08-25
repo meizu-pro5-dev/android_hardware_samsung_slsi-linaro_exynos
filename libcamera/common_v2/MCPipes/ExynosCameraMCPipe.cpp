@@ -23,6 +23,35 @@
 
 namespace android {
 
+#ifdef M86_NATIVE_HAL3
+static_assert(sizeof(struct camera2_shot_ext) <= EXYNOS_CAMERA_META_PLANE_SIZE,
+        "m86 metadata plane cannot hold camera2_shot_ext");
+static_assert(PERFRAME_BACK_3AC_POS < CAPTURE_NODE_MAX,
+        "m86 rear 3AC per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_BACK_3AP_POS < CAPTURE_NODE_MAX,
+        "m86 rear 3AP per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_BACK_ISPC_POS < CAPTURE_NODE_MAX,
+        "m86 rear ISPC per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_BACK_ISPP_POS < CAPTURE_NODE_MAX,
+        "m86 rear ISPP per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_BACK_SCC_POS < CAPTURE_NODE_MAX,
+        "m86 rear SCC per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_BACK_SCP_POS < CAPTURE_NODE_MAX,
+        "m86 rear SCP per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_FRONT_3AC_POS < CAPTURE_NODE_MAX,
+        "m86 front 3AC per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_FRONT_3AP_POS < CAPTURE_NODE_MAX,
+        "m86 front 3AP per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_FRONT_ISPC_POS < CAPTURE_NODE_MAX,
+        "m86 front ISPC per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_FRONT_ISPP_POS < CAPTURE_NODE_MAX,
+        "m86 front ISPP per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_FRONT_SCC_POS < CAPTURE_NODE_MAX,
+        "m86 front SCC per-frame position is outside the kernel ABI");
+static_assert(PERFRAME_FRONT_SCP_POS < CAPTURE_NODE_MAX,
+        "m86 front SCP per-frame position is outside the kernel ABI");
+#endif
+
 #ifdef USE_MCPIPE_SERIALIZATION_MODE
 Mutex ExynosCameraMCPipe::g_serializationLock;
 #endif
@@ -1479,6 +1508,11 @@ bool ExynosCameraMCPipe::m_putBufferThreadFunc(void)
 {
     status_t ret = NO_ERROR;
 
+#ifdef M86_NATIVE_HAL3
+    if (m_m86FatalShotMetadataError == true)
+        return false;
+#endif
+
 #ifdef TEST_WATCHDOG_THREAD
     testErrorDetect++;
     if (testErrorDetect == 100)
@@ -1493,6 +1527,18 @@ bool ExynosCameraMCPipe::m_putBufferThreadFunc(void)
     ret = m_putBuffer();
     if (ret != NO_ERROR)
         CLOGW("WARN(%s[%d]):m_putbuffer fail, ret(%d)", __FUNCTION__, __LINE__, ret);
+
+#ifdef M86_NATIVE_HAL3
+    /* prepare() uses this return value to propagate a fatal metadata error
+     * back through FrameFactory startup.  For normal request processing it
+     * also terminates the put thread instead of feeding invalid shots to the
+     * kernel until the DQ monitor resets the device. */
+    if (m_m86FatalShotMetadataError == true) {
+        CLOGE("M86_SHOT_ABI: stopping pipe(%d) after fatal metadata validation error",
+                getPipeId());
+        return false;
+    }
+#endif
 
     return m_checkThreadLoop(m_inputFrameQ);
 }
@@ -1561,8 +1607,39 @@ status_t ExynosCameraMCPipe::m_putBuffer(void)
                     __FUNCTION__, __LINE__, newFrame->getFrameType(), newFrame->getFrameCount());
         } else {
             CLOGE("ERR(%s[%d]):New frame is INVALID, frameCount(%d)",
-                    __FUNCTION__, __LINE__, newFrame->getFrameCount());
+                __FUNCTION__, __LINE__, newFrame->getFrameCount());
         }
+        goto CLEAN_FRAME;
+    }
+
+#ifdef M86_NATIVE_HAL3
+    /* Validate the frame-owned shot before any capture or leader QBUF.  The
+     * actual metadata plane is checked again after it has been populated. */
+    if (getPipeId() == PIPE_3AA) {
+        struct camera2_shot_ext frameShot;
+
+        memset(&frameShot, 0, sizeof(frameShot));
+        ret = newFrame->getMetaData(&frameShot);
+        if (ret != NO_ERROR || frameShot.shot.magicNumber != SHOT_MAGIC_NUMBER) {
+            CLOGE("M86_SHOT_ABI: reject frame before qbuf pipe=%d frame=%d "
+                  "ret=%d extSize=%zu shotOffset=%zu magicOffset=%zu magic=0x%08x",
+                    getPipeId(), newFrame->getFrameCount(), ret,
+                    sizeof(struct camera2_shot_ext),
+                    offsetof(struct camera2_shot_ext, shot),
+                    offsetof(struct camera2_shot_ext, shot) +
+                        offsetof(struct camera2_shot, magicNumber),
+                    frameShot.shot.magicNumber);
+            m_m86FatalShotMetadataError = true;
+            goto CLEAN_FRAME;
+        }
+    }
+#endif
+
+    if (m_reprocessing == false
+        && newFrame->searchEntityByPipeId(getPipeId())->flagSpecficParent() == true
+        && m_bufferManager[OUTPUT_NODE]->getNumOfAvailableBuffer() <= 0) {
+            CLOGE("ERR(%s[%d]):Pipe is Busy, Skip frame, frameCount(%d)",
+                    __FUNCTION__, __LINE__, newFrame->getFrameCount());
         goto CLEAN_FRAME;
     }
 
@@ -1731,7 +1808,81 @@ status_t ExynosCameraMCPipe::m_putBuffer(void)
         if (ret != NO_ERROR) {
             CLOGW("WARN(%s[%d]):Update metadata fail, frameCount(%d), ret(%d)",
                     __FUNCTION__, __LINE__, newFrame->getFrameCount(), ret);
+#ifdef M86_NATIVE_HAL3
+            if (getPipeId() == PIPE_3AA) {
+                CLOGE("M86_SHOT_ABI: reject leader qbuf after metadata update "
+                      "failure pipe=%d frame=%d ret=%d",
+                        getPipeId(), newFrame->getFrameCount(), ret);
+                m_m86FatalShotMetadataError = true;
+                goto CLEAN_FRAME;
+            }
+#endif
         }
+
+#ifdef M86_NATIVE_HAL3
+        if (getPipeId() == PIPE_3AA) {
+            const int metadataPlane = 1;
+            struct camera2_shot_ext *shotExt = NULL;
+
+            if (buffer[OUTPUT_NODE].planeCount <= metadataPlane ||
+                buffer[OUTPUT_NODE].addr[metadataPlane] == NULL ||
+                (buffer[OUTPUT_NODE].size[metadataPlane] != 0 &&
+                 buffer[OUTPUT_NODE].size[metadataPlane] < sizeof(*shotExt))) {
+                CLOGE("M86_SHOT_ABI: invalid metadata plane before leader qbuf "
+                      "pipe=%d frame=%d planes=%d addr=%p size=%u required=%zu",
+                        getPipeId(), newFrame->getFrameCount(),
+                        buffer[OUTPUT_NODE].planeCount,
+                        buffer[OUTPUT_NODE].addr[metadataPlane],
+                        buffer[OUTPUT_NODE].size[metadataPlane],
+                        sizeof(*shotExt));
+                m_m86FatalShotMetadataError = true;
+                goto CLEAN_FRAME;
+            }
+
+            shotExt = reinterpret_cast<struct camera2_shot_ext *>(
+                    buffer[OUTPUT_NODE].addr[metadataPlane]);
+
+            if (m_m86ShotAbiLogged == false) {
+                CLOGI("M86_SHOT_ABI: pipe=%d frame=%d extSize=%zu shotOffset=%zu "
+                      "magicOffset=%zu planeSize=%u magic=0x%08x setfile=%u "
+                      "leader={request=%u vid=%u}",
+                        getPipeId(), newFrame->getFrameCount(),
+                        sizeof(struct camera2_shot_ext),
+                        offsetof(struct camera2_shot_ext, shot),
+                        offsetof(struct camera2_shot_ext, shot) +
+                            offsetof(struct camera2_shot, magicNumber),
+                        buffer[OUTPUT_NODE].size[metadataPlane],
+                        shotExt->shot.magicNumber, shotExt->setfile,
+                        shotExt->node_group.leader.request,
+                        shotExt->node_group.leader.vid);
+                for (int i = 0; i < CAPTURE_NODE_MAX; i++) {
+                    CLOGI("M86_SHOT_ABI: capture[%d]={request=%u vid=%u "
+                          "input=%u,%u,%u,%u output=%u,%u,%u,%u}",
+                            i,
+                            shotExt->node_group.capture[i].request,
+                            shotExt->node_group.capture[i].vid,
+                            shotExt->node_group.capture[i].input.cropRegion[0],
+                            shotExt->node_group.capture[i].input.cropRegion[1],
+                            shotExt->node_group.capture[i].input.cropRegion[2],
+                            shotExt->node_group.capture[i].input.cropRegion[3],
+                            shotExt->node_group.capture[i].output.cropRegion[0],
+                            shotExt->node_group.capture[i].output.cropRegion[1],
+                            shotExt->node_group.capture[i].output.cropRegion[2],
+                            shotExt->node_group.capture[i].output.cropRegion[3]);
+                }
+                m_m86ShotAbiLogged = true;
+            }
+
+            if (shotExt->shot.magicNumber != SHOT_MAGIC_NUMBER) {
+                CLOGE("M86_SHOT_ABI: reject leader qbuf pipe=%d frame=%d "
+                      "magic=0x%08x expected=0x%08x",
+                        getPipeId(), newFrame->getFrameCount(),
+                        shotExt->shot.magicNumber, SHOT_MAGIC_NUMBER);
+                m_m86FatalShotMetadataError = true;
+                goto CLEAN_FRAME;
+            }
+        }
+#endif
 
     /* 6. Put output buffer(SrcBuffer) to node */
         ret = m_node[OUTPUT_NODE]->putBuffer(&(buffer[OUTPUT_NODE]));
@@ -3668,6 +3819,10 @@ void ExynosCameraMCPipe::m_init(camera_device_info_t *deviceInfo)
     m_inputFrameQ = NULL;
     */
     m_requestFrameQ = NULL;
+#ifdef M86_NATIVE_HAL3
+    m_m86ShotAbiLogged = false;
+    m_m86FatalShotMetadataError = false;
+#endif
     /*
     m_outputFrameQ = NULL;
     m_frameDoneQ = NULL;

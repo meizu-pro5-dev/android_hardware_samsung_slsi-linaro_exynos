@@ -319,6 +319,11 @@ protected:
     ExynosCameraBuffer          m_skipBuffer[MAX_NODE];
     bool                        m_skipPutBuffer[MAX_NODE];
 
+#ifdef M86_NATIVE_HAL3
+    bool                        m_m86ShotAbiLogged;
+    bool                        m_m86FatalShotMetadataError;
+#endif
+
 #ifdef USE_MCPIPE_SERIALIZATION_MODE
     bool                        m_serializeOperation;
     static Mutex                g_serializationLock;
