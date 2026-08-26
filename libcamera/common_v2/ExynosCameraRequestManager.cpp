@@ -479,6 +479,11 @@ ExynosCamera3Request::ExynosCamera3Request(camera3_capture_request_t* request, C
 
     m_key = m_request->frame_number;
     m_numOfOutputBuffers = request->num_output_buffers;
+    if (m_numOfOutputBuffers > 0) {
+        m_outputBufferReturned = new bool[m_numOfOutputBuffers];
+        memset(m_outputBufferReturned, 0,
+               sizeof(bool) * m_numOfOutputBuffers);
+    }
     m_isNeedInternalFrame = false;
 
     for (int i = 0; i < m_numOfOutputBuffers; i++) {
@@ -535,6 +540,7 @@ status_t ExynosCamera3Request::m_init()
     m_request = NULL;
     m_inputBuffer = NULL;
     m_outputBuffers = NULL;
+    m_outputBufferReturned = NULL;
     m_requestId = 0;
     m_captureIntent = 0;
     m_frameCount = 0;
@@ -568,6 +574,11 @@ status_t ExynosCamera3Request::m_deinit()
     if (m_outputBuffers != NULL) {
         delete[] m_outputBuffers;
         m_outputBuffers = NULL;
+    }
+
+    if (m_outputBufferReturned != NULL) {
+        delete[] m_outputBufferReturned;
+        m_outputBufferReturned = NULL;
     }
 
     if (m_request != NULL) {
@@ -779,6 +790,38 @@ void ExynosCamera3Request::resetCompleteBufferCount(void)
 int ExynosCamera3Request::getCompleteBufferCount(void)
 {
      return m_numOfCompleteBuffers;
+}
+
+bool ExynosCamera3Request::markOutputBufferReturned(camera3_stream_t *stream)
+{
+    if (stream == NULL || m_outputBuffers == NULL ||
+        m_outputBufferReturned == NULL) {
+        return false;
+    }
+
+    Mutex::Autolock lock(m_resultStatusLock);
+    for (int i = 0; i < m_numOfOutputBuffers; i++) {
+        if (m_outputBuffers[i].stream == stream) {
+            if (m_outputBufferReturned[i] == true)
+                return false;
+
+            m_outputBufferReturned[i] = true;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool ExynosCamera3Request::isOutputBufferReturned(uint32_t index)
+{
+    if (m_outputBufferReturned == NULL ||
+        index >= static_cast<uint32_t>(m_numOfOutputBuffers)) {
+        return false;
+    }
+
+    Mutex::Autolock lock(m_resultStatusLock);
+    return m_outputBufferReturned[index];
 }
 
 void ExynosCamera3Request::increaseDuplicateBufferCount(void)
