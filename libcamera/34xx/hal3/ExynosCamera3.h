@@ -342,6 +342,8 @@ private:
     mutable Mutex                   m_processLock;
     List<ExynosCameraFrame *>       m_captureProcessList;
     mutable Mutex                   m_captureProcessLock;
+    /* Serialize partial result-shot updates with result consumers. */
+    mutable Mutex                   m_updateMetaLock;
     frame_queue_t                   *m_pipeFrameDoneQ[MAX_PIPE_NUM];
 
     frame_queue_t                   *m_duplicateBufferDoneQ;
