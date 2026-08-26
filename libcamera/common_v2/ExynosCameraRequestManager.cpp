@@ -459,12 +459,30 @@ ExynosCamera3Request::ExynosCamera3Request(camera3_capture_request_t* request, C
     memcpy(m_request, request, sizeof(camera3_capture_request_t));
     memset(m_streamIdList, 0x00, sizeof(m_streamIdList));
 
+    /* process_capture_request() only guarantees that its buffer descriptor
+     * storage is valid for the duration of the call.  Keep request-owned
+     * copies for asynchronous completion and flush().  The buffer handles
+     * themselves remain framework-owned as required by camera3. */
+    if (request->input_buffer != NULL) {
+        m_inputBuffer = new camera3_stream_buffer_t;
+        memcpy(m_inputBuffer, request->input_buffer,
+                sizeof(camera3_stream_buffer_t));
+    }
+    m_request->input_buffer = m_inputBuffer;
+
+    if (request->output_buffers != NULL && request->num_output_buffers > 0) {
+        m_outputBuffers = new camera3_stream_buffer_t[request->num_output_buffers];
+        memcpy(m_outputBuffers, request->output_buffers,
+                sizeof(camera3_stream_buffer_t) * request->num_output_buffers);
+    }
+    m_request->output_buffers = m_outputBuffers;
+
     m_key = m_request->frame_number;
     m_numOfOutputBuffers = request->num_output_buffers;
     m_isNeedInternalFrame = false;
 
     for (int i = 0; i < m_numOfOutputBuffers; i++) {
-        stream = static_cast<ExynosCameraStream *>(request->output_buffers[i].stream->priv);
+        stream = static_cast<ExynosCameraStream *>(m_outputBuffers[i].stream->priv);
         stream->getID(&streamId);
         m_streamIdList[i] = streamId;
     }
@@ -515,6 +533,8 @@ status_t ExynosCamera3Request::m_init()
 
     m_key = 0;
     m_request = NULL;
+    m_inputBuffer = NULL;
+    m_outputBuffers = NULL;
     m_requestId = 0;
     m_captureIntent = 0;
     m_frameCount = 0;
@@ -539,6 +559,16 @@ status_t ExynosCamera3Request::m_init()
 status_t ExynosCamera3Request::m_deinit()
 {
     status_t ret = NO_ERROR;
+
+    if (m_inputBuffer != NULL) {
+        delete m_inputBuffer;
+        m_inputBuffer = NULL;
+    }
+
+    if (m_outputBuffers != NULL) {
+        delete[] m_outputBuffers;
+        m_outputBuffers = NULL;
+    }
 
     if (m_request != NULL) {
         delete m_request;
@@ -702,7 +732,7 @@ EXYNOS_REQUEST::STATE ExynosCamera3Request::getRequestState()
 uint32_t ExynosCamera3Request::getNumOfInputBuffer()
 {
     uint32_t numOfInputBuffer = 0;
-    if (m_request->input_buffer != NULL) {
+    if (m_inputBuffer != NULL) {
         numOfInputBuffer = 1;
     }
     return numOfInputBuffer;
@@ -719,7 +749,7 @@ camera3_stream_buffer_t* ExynosCamera3Request::getInputBuffer()
         ALOGV("INFO(%s[%d]):getInputBuffer input_buffer is NULL m_request(%p) ", __FUNCTION__, __LINE__, m_request->input_buffer);
     }
 
-    return m_request->input_buffer;
+    return m_inputBuffer;
 }
 
 uint64_t ExynosCamera3Request::getSensorTimestamp()
@@ -776,14 +806,14 @@ const camera3_stream_buffer_t* ExynosCamera3Request::getOutputBuffers()
         return NULL;
     }
 
-    if (m_request->output_buffers == NULL){
-        ALOGE("ERR(%s[%d]):getNumOfOutputBuffer output_buffers is NULL m_request(%p) ", __FUNCTION__, __LINE__, m_request->output_buffers);
+    if (m_outputBuffers == NULL){
+        ALOGE("ERR(%s[%d]):getNumOfOutputBuffer output_buffers is NULL m_request(%p) ", __FUNCTION__, __LINE__, m_outputBuffers);
         return NULL;
     }
 
-    ALOGV("DEBUG(%s[%d]):m_request->output_buffers(%p)", __FUNCTION__, __LINE__, m_request->output_buffers);
+    ALOGV("DEBUG(%s[%d]):m_outputBuffers(%p)", __FUNCTION__, __LINE__, m_outputBuffers);
 
-    return m_request->output_buffers;
+    return m_outputBuffers;
 }
 
 status_t ExynosCamera3Request::pushResult(ResultRequest result)
