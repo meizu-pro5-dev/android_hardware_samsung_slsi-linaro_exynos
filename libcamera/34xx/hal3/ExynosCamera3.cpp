@@ -7978,6 +7978,8 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(uint32_t frameCount)
     const uint32_t firstIncomplete = completeCount <= 0 ? 0 :
             static_cast<uint32_t>(completeCount) < outputCount ?
                     static_cast<uint32_t>(completeCount) : outputCount;
+    /* ExynosCamera3Request owns this descriptor array.  Never consult the
+     * framework's process_capture_request() storage from the flush path. */
     const camera3_stream_buffer_t *outputBuffers = request->getOutputBuffers();
     status_t ret = NO_ERROR;
 

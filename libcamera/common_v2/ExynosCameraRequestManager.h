@@ -317,6 +317,8 @@ private:
     uint32_t                      m_frameCount;
     uint8_t                       m_captureIntent;
     camera3_capture_request_t     *m_request;
+    camera3_stream_buffer_t       *m_inputBuffer;
+    camera3_stream_buffer_t       *m_outputBuffers;
     CameraMetadata                m_serviceMeta;
     struct camera2_shot_ext       m_serviceShot;
     CameraMetadata                m_resultMeta;
