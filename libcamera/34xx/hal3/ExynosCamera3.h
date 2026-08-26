@@ -226,6 +226,8 @@ private:
     void        m_updateCurrentShot(void);
 #ifdef M86_NATIVE_HAL3
     status_t    m_completeRequestWithErrorM86(uint32_t frameCount);
+    status_t    m_completeRequestWithErrorM86(
+                        uint32_t frameCount, bool drainServiceBuffers);
     status_t    m_completePendingRequestsWithErrorM86(void);
 #endif
 
