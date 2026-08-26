@@ -30,6 +30,13 @@ namespace android {
 #ifdef M86_NATIVE_HAL3
 static Mutex gM86Native3GenerationLock;
 static uint32_t gM86Native3Generation;
+static status_t applyM86RequestCropToGsc(
+        ExynosCameraFrame *frame,
+        ExynosCamera3Parameters *parameters,
+        ExynosRect *srcRect,
+        const ExynosRect *dstRect,
+        const struct camera2_shot_ext *controlShot,
+        const char *stage);
 #endif
 
 #ifdef MONITOR_LOG_SYNC
@@ -5494,11 +5501,29 @@ status_t ExynosCamera3::m_handleIsChainDone(ExynosCameraFrame *frame)
         dstRect.fullH = pictureH;
         dstRect.colorFormat = JPEG_INPUT_COLOR_FMT;
 #endif
+#ifdef M86_NATIVE_HAL3
+        {
+            struct camera2_shot_ext captureControl;
+            memset(&captureControl, 0, sizeof(captureControl));
+            ret = request->getServiceShot(&captureControl);
+            if (ret == NO_ERROR) {
+                ret = applyM86RequestCropToGsc(
+                        frame, m_parameters, &srcRect, &dstRect,
+                        &captureControl, "capture-full");
+            }
+            if (ret != NO_ERROR) {
+                CLOGE2("M86 capture crop failed, frameCount(%d), ret(%d)",
+                       frame->getFrameCount(), ret);
+                return ret;
+            }
+        }
+#else
         ret = getCropRectAlign(srcRect.w,  srcRect.h,
                 pictureW,   pictureH,
                 &srcRect.x, &srcRect.y,
                 &srcRect.w, &srcRect.h,
                 2, 2, 0, zoomRatio);
+#endif
 
         ret = frame->setSrcRect(pipeId_gsc, &srcRect);
         ret = frame->setDstRect(pipeId_gsc, &dstRect);
@@ -6119,11 +6144,29 @@ status_t ExynosCamera3::m_handleYuvCaptureFrame(ExynosCameraFrame *frame)
             dstRect.fullH = pictureH;
             dstRect.colorFormat = JPEG_INPUT_COLOR_FMT;
 #endif
+#ifdef M86_NATIVE_HAL3
+            {
+                struct camera2_shot_ext captureControl;
+                memset(&captureControl, 0, sizeof(captureControl));
+                ret = request->getServiceShot(&captureControl);
+                if (ret == NO_ERROR) {
+                    ret = applyM86RequestCropToGsc(
+                            frame, m_parameters, &srcRect, &dstRect,
+                            &captureControl, "capture");
+                }
+                if (ret != NO_ERROR) {
+                    CLOGE2("M86 capture crop failed, frameCount(%d), ret(%d)",
+                           frame->getFrameCount(), ret);
+                    return ret;
+                }
+            }
+#else
             ret = getCropRectAlign(srcRect.w,  srcRect.h,
                     pictureW,   pictureH,
                     &srcRect.x, &srcRect.y,
                     &srcRect.w, &srcRect.h,
                     2, 2, 0, zoomRatio);
+#endif
 
             ret = frame->setSrcRect(pipeId_gsc, &srcRect);
             ret = frame->setDstRect(pipeId_gsc, &dstRect);
@@ -7339,6 +7382,183 @@ func_exit:
     return true;
 }
 
+#ifdef M86_NATIVE_HAL3
+static int clampM86CropCoordinate(int value, int minimum, int maximum)
+{
+    if (value < minimum)
+        return minimum;
+    if (value > maximum)
+        return maximum;
+    return value;
+}
+
+/*
+ * The PRO 5 HAL1 path keeps 3AA/ISP/SCP geometry fixed and performs live
+ * digital zoom in the external GSC.  Preserve that hardware contract here:
+ * translate this frame's Camera3 active-array crop into the completed SCP
+ * buffer, then let PIPE_GSC scale it to the service stream.
+ */
+static status_t applyM86RequestCropToGsc(ExynosCameraFrame *frame,
+                                         ExynosCamera3Parameters *parameters,
+                                         ExynosRect *srcRect,
+                                         const ExynosRect *dstRect,
+                                         const struct camera2_shot_ext *controlShot,
+                                         const char *stage)
+{
+    struct camera2_shot_ext shotExt;
+    int activeW = 0;
+    int activeH = 0;
+    int requestX;
+    int requestY;
+    int requestW;
+    int requestH;
+    int baseX;
+    int baseY;
+    int baseW;
+    int baseH;
+    int viewX;
+    int viewY;
+    int viewW;
+    int viewH;
+    int mappedX;
+    int mappedY;
+    int mappedW;
+    int mappedH;
+    int centerX;
+    int centerY;
+    int minCropW;
+    int minCropH;
+
+    if (frame == NULL || parameters == NULL || srcRect == NULL ||
+            dstRect == NULL || srcRect->w <= 0 || srcRect->h <= 0 ||
+            dstRect->w <= 0 || dstRect->h <= 0) {
+        return BAD_VALUE;
+    }
+
+    memset(&shotExt, 0, sizeof(shotExt));
+    if (controlShot != NULL) {
+        memcpy(&shotExt, controlShot, sizeof(shotExt));
+    } else {
+        status_t ret = frame->getMetaData(&shotExt);
+        if (ret != NO_ERROR)
+            return ret;
+    }
+
+    parameters->getMaxSensorSize(&activeW, &activeH);
+    if (activeW <= 0 || activeH <= 0)
+        return BAD_VALUE;
+
+    requestX = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[0]);
+    requestY = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[1]);
+    requestW = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[2]);
+    requestH = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[3]);
+    if (requestW <= 0 || requestH <= 0) {
+        requestX = 0;
+        requestY = 0;
+        requestW = activeW;
+        requestH = activeH;
+    }
+
+    requestW = requestW < activeW ? requestW : activeW;
+    requestH = requestH < activeH ? requestH : activeH;
+    requestX = clampM86CropCoordinate(requestX, 0, activeW - requestW);
+    requestY = clampM86CropCoordinate(requestY, 0, activeH - requestH);
+
+    /* Largest active-array viewport represented by the aspect-correct SCP
+     * buffer.  A full 4:3 Camera3 crop therefore maps to the full 16:9 SCP
+     * image without applying the aspect crop twice. */
+    baseW = activeW;
+    baseH = static_cast<int>((static_cast<int64_t>(activeW) * srcRect->h) /
+                             srcRect->w);
+    if (baseH > activeH) {
+        baseH = activeH;
+        baseW = static_cast<int>((static_cast<int64_t>(activeH) * srcRect->w) /
+                                 srcRect->h);
+    }
+    baseX = (activeW - baseW) / 2;
+    baseY = (activeH - baseH) / 2;
+
+    /* Camera3 cropRegion normally retains the active-array aspect ratio.
+     * Select the part of it matching this output stream before mapping it
+     * into SCP coordinates. */
+    viewW = requestW;
+    viewH = static_cast<int>((static_cast<int64_t>(viewW) * dstRect->h) /
+                             dstRect->w);
+    if (viewH > requestH) {
+        viewH = requestH;
+        viewW = static_cast<int>((static_cast<int64_t>(viewH) * dstRect->w) /
+                                 dstRect->h);
+    }
+    if (viewW > baseW) {
+        viewW = baseW;
+        viewH = static_cast<int>((static_cast<int64_t>(viewW) * dstRect->h) /
+                                 dstRect->w);
+    }
+    if (viewH > baseH) {
+        viewH = baseH;
+        viewW = static_cast<int>((static_cast<int64_t>(viewH) * dstRect->w) /
+                                 dstRect->h);
+    }
+
+    viewX = requestX + (requestW - viewW) / 2;
+    viewY = requestY + (requestH - viewH) / 2;
+    viewX = clampM86CropCoordinate(viewX, baseX, baseX + baseW - viewW);
+    viewY = clampM86CropCoordinate(viewY, baseY, baseY + baseH - viewH);
+
+    mappedX = static_cast<int>((static_cast<int64_t>(viewX - baseX) *
+                                srcRect->fullW) / baseW);
+    mappedY = static_cast<int>((static_cast<int64_t>(viewY - baseY) *
+                                srcRect->fullH) / baseH);
+    mappedW = static_cast<int>((static_cast<int64_t>(viewW) *
+                                srcRect->fullW) / baseW);
+    mappedH = static_cast<int>((static_cast<int64_t>(viewH) *
+                                srcRect->fullH) / baseH);
+
+    mappedX = ALIGN_DOWN(mappedX, 2);
+    mappedY = ALIGN_DOWN(mappedY, 2);
+    mappedW = ALIGN_DOWN(mappedW, 2);
+    mappedH = ALIGN_DOWN(mappedH, 2);
+    centerX = mappedX + mappedW / 2;
+    centerY = mappedY + mappedH / 2;
+
+    /* GSC, unlike inline SCP, supports the advertised eight-times digital
+     * zoom.  Clamp rounding at the exact limit so no request exceeds it. */
+    minCropW = ALIGN_UP((dstRect->w + SCALER_MAX_SCALE_UP_RATIO - 1) /
+                        SCALER_MAX_SCALE_UP_RATIO, 2);
+    minCropH = ALIGN_UP((dstRect->h + SCALER_MAX_SCALE_UP_RATIO - 1) /
+                        SCALER_MAX_SCALE_UP_RATIO, 2);
+    mappedW = mappedW > minCropW ? mappedW : minCropW;
+    mappedH = mappedH > minCropH ? mappedH : minCropH;
+    mappedW = mappedW < srcRect->fullW ? mappedW : srcRect->fullW;
+    mappedH = mappedH < srcRect->fullH ? mappedH : srcRect->fullH;
+    mappedX = ALIGN_DOWN(centerX - mappedW / 2, 2);
+    mappedY = ALIGN_DOWN(centerY - mappedH / 2, 2);
+    mappedX = clampM86CropCoordinate(mappedX, 0, srcRect->fullW - mappedW);
+    mappedY = clampM86CropCoordinate(mappedY, 0, srcRect->fullH - mappedH);
+
+    srcRect->x = mappedX;
+    srcRect->y = mappedY;
+    srcRect->w = mappedW;
+    srcRect->h = mappedH;
+
+    if (controlShot != NULL || frame->getFrameCount() <= 3 ||
+            (frame->getFrameCount() % 30) == 0) {
+        const int zoomPermille = mappedW > 0
+                ? srcRect->fullW * 1000 / mappedW : 1000;
+        ALOGI("M86_NATIVE3_ZOOM stage=%s frame=%u request=(%d,%d %dx%d) "
+              "active=%dx%d SCP=%dx%d GSC-crop=(%d,%d %dx%d) "
+              "dst=%dx%d ratio=%d/1000",
+              stage != NULL ? stage : "unknown", frame->getFrameCount(),
+              requestX, requestY, requestW, requestH,
+              activeW, activeH, srcRect->fullW, srcRect->fullH,
+              srcRect->x, srcRect->y, srcRect->w, srcRect->h,
+              dstRect->w, dstRect->h, zoomPermille);
+    }
+
+    return NO_ERROR;
+}
+#endif
+
 status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, int pipeIdSrc, int halStreamId, int pipeExtScalerId)
 {
     status_t ret = OK;
@@ -7422,12 +7642,17 @@ status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, in
     stream->getFormat(&actualFormat);
     dstRect.colorFormat = HAL_PIXEL_FORMAT_2_V4L2_PIX(actualFormat);
 
+#ifdef M86_NATIVE_HAL3
+    ret = applyM86RequestCropToGsc(
+            frame, m_parameters, &srcRect, &dstRect, NULL, "preview");
+#else
     ret = getCropRectAlign(srcRect.w, srcRect.h,
                            dstRect.w, dstRect.h,
                            &srcRect.x, &srcRect.y,
                            &srcRect.w, &srcRect.h,
                            2, 2,
                            0, 1);
+#endif
     if (ret != NO_ERROR) {
         CLOGE2("getCropRectAlign fail, frameCount(%d), ret(%d)",
                frame->getFrameCount(), ret);
@@ -8577,12 +8802,8 @@ status_t ExynosCamera3::m_setReprocessingBuffer(void)
      * driver treats a non-zero YUYV bytesperline as a pixel stride and
      * multiplies it by two while calculating the required DMABUF size. */
     bytesPerLine[0] = 0;
-    planeSize[0] = FRAME_SIZE(
-            V4L2_PIX_2_HAL_PIXEL_FORMAT(pictureFormat),
-            hwPictureW, hwPictureH);
-    if (planeSize[0] == 0)
-        planeSize[0] = ALIGN_UP(hwPictureW, GSCALER_IMG_ALIGN) *
-                ALIGN_UP(hwPictureH, GSCALER_IMG_ALIGN) * 2;
+    planeSize[0] = ALIGN_UP(hwPictureW, GSCALER_IMG_ALIGN) *
+            ALIGN_UP(hwPictureH, GSCALER_IMG_ALIGN) * 2;
     planeCount = 2;
     minBufferCount = 1;
     maxBufferCount = ExynosCamera3HwCapsM86::pictureBufferCount;
