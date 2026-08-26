@@ -327,6 +327,7 @@ private:
     status_t                        m_m86FrameFactoryStartResult;
     bool                            m_m86BuffersReady;
     bool                            m_m86PipesInitialized;
+    bool                            m_m86ReprocessingPipesInitialized;
 #endif
     bool                            m_flagStartFrameFactory;
     bool                            m_flagStartReprocessingFrameFactory;

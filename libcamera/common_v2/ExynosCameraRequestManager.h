@@ -192,6 +192,8 @@ public:
     virtual void                           increaseCompleteBufferCount(void) = 0;
     virtual void                           resetCompleteBufferCount(void) = 0;
     virtual int                            getCompleteBufferCount(void) = 0;
+    virtual bool                           markOutputBufferReturned(camera3_stream_t *stream) = 0;
+    virtual bool                           isOutputBufferReturned(uint32_t index) = 0;
 
     virtual void                           increaseDuplicateBufferCount() = 0;
     virtual void                           resetDuplicateBufferCount() = 0;
@@ -267,6 +269,8 @@ public:
     virtual void                           increaseCompleteBufferCount(void);
     virtual void                           resetCompleteBufferCount(void);
     virtual int                            getCompleteBufferCount(void);
+    virtual bool                           markOutputBufferReturned(camera3_stream_t *stream);
+    virtual bool                           isOutputBufferReturned(uint32_t index);
 
     virtual void                           increaseDuplicateBufferCount(void);
     virtual void                           resetDuplicateBufferCount(void);
@@ -336,6 +340,7 @@ private:
     int                           m_numOfOutputBuffers;
     int                           m_numOfCompleteBuffers;
     int                           m_numOfDuplicateBuffers;
+    bool                         *m_outputBufferReturned;
     List<int>                     m_requestOutputStreamList;
     List<int>                     m_requestInputStreamList;
 
