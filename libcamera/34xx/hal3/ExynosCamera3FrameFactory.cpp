@@ -802,7 +802,12 @@ int ExynosCamera3FrameFactory::m_initFlitePipe(void)
     memset(&streamParam, 0x0, sizeof(v4l2_streamparm));
     m_parameters->getPreviewFpsRange(&min, &max);
 
-    if (m_parameters->getScalableSensorMode() == true)
+    if (m_parameters->getScalableSensorMode() == true
+#ifdef M86_NATIVE_HAL3
+        || (m_cameraId == CAMERA_ID_BACK
+            && hwSensorW == 5344 && hwSensorH == 4016)
+#endif
+       )
         frameRate = 24;
     else
         frameRate = max;
