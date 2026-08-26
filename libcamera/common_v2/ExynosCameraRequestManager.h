@@ -326,7 +326,9 @@ private:
     CameraMetadata                m_serviceMeta;
     struct camera2_shot_ext       m_serviceShot;
     CameraMetadata                m_resultMeta;
+    mutable Mutex                 m_resultMetaLock;
     struct camera2_shot_ext       m_resultShot;
+    mutable Mutex                 m_resultShotLock;
     struct camera2_shot_ext       m_prevShot;
     int                           m_streamIdList[HAL_STREAM_ID_MAX];
 
