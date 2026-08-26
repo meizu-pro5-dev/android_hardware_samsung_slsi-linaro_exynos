@@ -8186,12 +8186,22 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(
 
     const uint32_t serviceFrame = request->getKey();
     const uint32_t outputCount = request->getNumOfOutputBuffer();
+    uint32_t completeBufferCount = 0;
+    uint32_t pendingOutputCount = 0;
     /* ExynosCamera3Request owns this descriptor array.  Never consult the
      * framework's process_capture_request() storage from the flush path. */
     const camera3_stream_buffer_t *outputBuffers = request->getOutputBuffers();
     status_t ret = NO_ERROR;
 
     m_requestMgr->callbackSequencerLock();
+
+    completeBufferCount = request->getCompleteBufferCount();
+    if (outputBuffers != NULL) {
+        for (uint32_t i = 0; i < outputCount; ++i) {
+            if (request->isOutputBufferReturned(i) == false)
+                pendingOutputCount++;
+        }
+    }
 
     if (request->getCallbackDone(EXYNOS_REQUEST_RESULT::CALLBACK_NOTIFY_ONLY) == false) {
         camera3_notify_msg_t notify;
@@ -8208,9 +8218,10 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(
             ret = m_requestMgr->callbackRequest(notifyResult);
     }
 
-    /* Stage 1 exposes exactly one output.  The loop also keeps cleanup safe
-     * if a malformed request reached the engine before StreamRouter. */
-    if (outputBuffers != NULL) {
+    /* An error notify can itself complete and release a request whose buffers
+     * were already returned.  Only touch request-owned state after that
+     * callback when the pre-callback snapshot proves buffers are pending. */
+    if (pendingOutputCount > 0 && outputBuffers != NULL) {
         for (uint32_t i = 0; i < outputCount; ++i) {
             if (request->isOutputBufferReturned(i) == true)
                 continue;
@@ -8258,6 +8269,10 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(
             bufferResult->pushStreamBuffer(&streamBuffer);
             if (request->markOutputBufferReturned(streamBuffer.stream))
                 request->increaseCompleteBufferCount();
+            /* callbackRequest() releases the service request as soon as the
+             * final error buffer completes it.  Cache every value needed by
+             * the completion log before handing ownership to RequestManager. */
+            completeBufferCount = request->getCompleteBufferCount();
             ret = m_requestMgr->callbackRequest(bufferResult);
         }
     }
@@ -8265,7 +8280,7 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(
     m_requestMgr->callbackSequencerUnlock();
     ALOGI("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u status=error buffers=%u/%u ret=%d",
           m_m86Generation, serviceFrame, frameCount,
-          request->getCompleteBufferCount(), outputCount, ret);
+          completeBufferCount, outputCount, ret);
     return ret;
 }
 
