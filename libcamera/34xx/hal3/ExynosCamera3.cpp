@@ -8637,9 +8637,18 @@ status_t ExynosCamera3::m_setReprocessingBuffer(void)
     buffer_manager_allocation_mode_t allocMode = BUFFER_MANAGER_ALLOCATION_ONDEMAND;
 
 #ifdef M86_NATIVE_HAL3
-    m_parameters->getHwPictureSize(&hwPictureW, &hwPictureH);
+    ExynosRect captureYuvSize = {0, };
+    ret = m_parameters->getPictureBdsSize(&captureYuvSize);
+    if (ret != NO_ERROR || captureYuvSize.w <= 0 || captureYuvSize.h <= 0) {
+        ALOGE("M86_NATIVE3_CAPTURE invalid I1C allocation size "
+              "ret=%d size=%dx%d", ret,
+              captureYuvSize.w, captureYuvSize.h);
+        return BAD_VALUE;
+    }
+    hwPictureW = captureYuvSize.w;
+    hwPictureH = captureYuvSize.h;
     pictureFormat = m_parameters->getHwPictureFormat();
-    bytesPerLine[0] = 0;
+    bytesPerLine[0] = hwPictureW * 2;
     planeSize[0] = FRAME_SIZE(
             V4L2_PIX_2_HAL_PIXEL_FORMAT(pictureFormat),
             hwPictureW, hwPictureH);
@@ -8935,13 +8944,15 @@ status_t ExynosCamera3::m_setPictureBuffer(void)
     buffer_manager_allocation_mode_t allocMode = BUFFER_MANAGER_ALLOCATION_ONDEMAND;
 
 #ifdef M86_NATIVE_HAL3
-    m_parameters->getHwPictureSize(&pictureW, &pictureH);
+    /* This manager is the GSC destination/JPEG input, not the I1C source. */
+    m_parameters->getPictureSize(&pictureW, &pictureH);
 #else
     m_parameters->getMaxPictureSize(&pictureW, &pictureH);
 #endif
     pictureFormat = m_parameters->getPictureFormat();
     if ((m_parameters->needGSCForCapture(getCameraId()) == true)) {
         planeSize[0] = pictureW * pictureH * 2;
+        bytesPerLine[0] = pictureW * 2;
         planeCount = 1;
         minBufferCount = 1;
         maxBufferCount = m_exynosconfig->current->bufInfo.num_picture_buffers;
