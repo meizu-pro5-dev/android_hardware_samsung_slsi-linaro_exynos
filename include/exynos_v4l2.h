@@ -92,6 +92,10 @@ int exynos_v4l2_g_parm(int fd, struct v4l2_streamparm *streamparm);
 /*! \ingroup exynos_v4l2 */
 int exynos_v4l2_s_parm(int fd, struct v4l2_streamparm *streamparm);
 /*! \ingroup exynos_v4l2 */
+int exynos_v4l2_queryctrl(int fd, struct v4l2_queryctrl *ctrl);
+/*! \ingroup exynos_v4l2 */
+int exynos_v4l2_try_ext_ctrl(int fd, struct v4l2_ext_controls *ctrl);
+/*! \ingroup exynos_v4l2 */
 int exynos_v4l2_g_ext_ctrl(int fd, struct v4l2_ext_controls *ctrl);
 /*! \ingroup exynos_v4l2 */
 int exynos_v4l2_s_ext_ctrl(int fd, struct v4l2_ext_controls *ctrl);
