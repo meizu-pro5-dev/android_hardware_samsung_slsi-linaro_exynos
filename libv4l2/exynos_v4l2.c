@@ -839,6 +839,76 @@ int exynos_v4l2_s_parm(int fd, struct v4l2_streamparm *streamparm)
     return ret;
 }
 
+int exynos_v4l2_queryctrl(int fd, struct v4l2_queryctrl *ctrl)
+{
+    int ret = -1;
+    int saved_errno;
+
+    Exynos_v4l2_In();
+
+    if (fd < 0) {
+        ALOGE("%s: invalid fd: %d", __func__, fd);
+        errno = EBADF;
+        return ret;
+    }
+
+    if (ctrl == NULL) {
+        ALOGE("%s: ctrl is NULL", __func__);
+        errno = EINVAL;
+        return ret;
+    }
+
+    ret = ioctl(fd, VIDIOC_QUERYCTRL, ctrl);
+    saved_errno = errno;
+    if ((ret != 0) && (saved_errno != EINVAL))
+        ALOGE("failed to ioctl: VIDIOC_QUERYCTRL id=0x%x (%d - %s)",
+              ctrl->id, saved_errno, strerror(saved_errno));
+
+    Exynos_v4l2_Out();
+
+    errno = saved_errno;
+    return ret;
+}
+
+int exynos_v4l2_try_ext_ctrl(int fd, struct v4l2_ext_controls *ctrl)
+{
+    int ret = -1;
+
+    Exynos_v4l2_In();
+
+    if (fd < 0) {
+        ALOGE("%s: invalid fd: %d", __func__, fd);
+        errno = EBADF;
+        return ret;
+    }
+
+    if (ctrl == NULL) {
+        ALOGE("%s: ctrl is NULL", __func__);
+        errno = EINVAL;
+        return ret;
+    }
+
+    ret = ioctl(fd, VIDIOC_TRY_EXT_CTRLS, ctrl);
+    if (ret) {
+        if ((ctrl->controls != NULL) && (ctrl->error_idx < ctrl->count)) {
+            ALOGE("failed to ioctl: VIDIOC_TRY_EXT_CTRLS "
+                  "error_idx=%u id=0x%x value=%d count=%u (%d - %s)",
+                  ctrl->error_idx,
+                  ctrl->controls[ctrl->error_idx].id,
+                  ctrl->controls[ctrl->error_idx].value,
+                  ctrl->count, errno, strerror(errno));
+        } else {
+            ALOGE("failed to ioctl: VIDIOC_TRY_EXT_CTRLS "
+                  "error_idx=%u count=%u (%d - %s)",
+                  ctrl->error_idx, ctrl->count, errno, strerror(errno));
+        }
+    }
+
+    Exynos_v4l2_Out();
+
+    return ret;
+}
+
 int exynos_v4l2_g_ext_ctrl(int fd, struct v4l2_ext_controls *ctrl)
 {
     int ret = -1;
@@ -881,8 +951,20 @@ int exynos_v4l2_s_ext_ctrl(int fd, struct v4l2_ext_controls *ctrl)
     }
 
     ret = ioctl(fd, VIDIOC_S_EXT_CTRLS, ctrl);
-    if (ret)
-        ALOGE("failed to ioctl: VIDIOC_S_EXT_CTRLS (%d - %s)", errno, strerror(errno));
+    if (ret) {
+        if ((ctrl->controls != NULL) && (ctrl->error_idx < ctrl->count)) {
+            ALOGE("failed to ioctl: VIDIOC_S_EXT_CTRLS "
+                  "error_idx=%u id=0x%x value=%d count=%u (%d - %s)",
+                  ctrl->error_idx,
+                  ctrl->controls[ctrl->error_idx].id,
+                  ctrl->controls[ctrl->error_idx].value,
+                  ctrl->count, errno, strerror(errno));
+        } else {
+            ALOGE("failed to ioctl: VIDIOC_S_EXT_CTRLS "
+                  "error_idx=%u count=%u (%d - %s)",
+                  ctrl->error_idx, ctrl->count, errno, strerror(errno));
+        }
+    }
 
     Exynos_v4l2_Out();
 
