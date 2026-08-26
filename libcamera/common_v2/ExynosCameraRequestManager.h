@@ -217,6 +217,8 @@ public:
 
     virtual void                           setNeedInternalFrame(bool isNeedInternalFrame) = 0;
     virtual bool                           getNeedInternalFrame(void) = 0;
+    virtual void                           increasePipelineDepth(void) = 0;
+    virtual void                           updatePipelineDepth(void) = 0;
 };
 
 class ExynosCamera3Request : public virtual ExynosCameraRequest {
@@ -292,6 +294,8 @@ public:
 
     virtual void                           setNeedInternalFrame(bool isNeedInternalFrame);
     virtual bool                           getNeedInternalFrame(void);
+    virtual void                           increasePipelineDepth(void);
+    virtual void                           updatePipelineDepth(void);
 
 private:
     virtual status_t                       m_init();
@@ -322,7 +326,9 @@ private:
     CameraMetadata                m_serviceMeta;
     struct camera2_shot_ext       m_serviceShot;
     CameraMetadata                m_resultMeta;
+    mutable Mutex                 m_resultMetaLock;
     struct camera2_shot_ext       m_resultShot;
+    mutable Mutex                 m_resultShotLock;
     struct camera2_shot_ext       m_prevShot;
     int                           m_streamIdList[HAL_STREAM_ID_MAX];
 
@@ -344,6 +350,7 @@ private:
     mutable Mutex                 m_factoryMapLock;
 
     bool                          m_isNeedInternalFrame;
+    unsigned int                  m_pipelineDepth;
 
 };
 

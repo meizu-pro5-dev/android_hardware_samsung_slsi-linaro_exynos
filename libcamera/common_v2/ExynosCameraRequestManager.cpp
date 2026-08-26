@@ -554,6 +554,7 @@ status_t ExynosCamera3Request::m_init()
     m_resultList.clear();
     m_numOfCompleteBuffers = 0;
     m_numOfDuplicateBuffers = 0;
+    m_pipelineDepth = 0;
 
     for (int i = 0 ; i < EXYNOS_REQUEST_RESULT::CALLBACK_MAX ; i++) {
         m_resultStatus[i] = false;
@@ -596,6 +597,7 @@ status_t ExynosCamera3Request::m_deinit()
     m_resultList.clear();
     m_numOfCompleteBuffers = 0;
     m_numOfDuplicateBuffers = 0;
+    m_pipelineDepth = 0;
 
     for (int i = 0 ; i < EXYNOS_REQUEST_RESULT::CALLBACK_MAX ; i++) {
         m_resultStatus[i] = false;
@@ -655,6 +657,7 @@ status_t ExynosCamera3Request::getServiceShot(struct camera2_shot_ext *metadata)
 
 status_t ExynosCamera3Request::setResultMeta(CameraMetadata request)
 {
+    Mutex::Autolock lock(m_resultMetaLock);
     status_t ret = NO_ERROR;
     m_resultMeta = request;
     return ret;
@@ -662,12 +665,14 @@ status_t ExynosCamera3Request::setResultMeta(CameraMetadata request)
 
 CameraMetadata ExynosCamera3Request::getResultMeta()
 {
+    Mutex::Autolock lock(m_resultMetaLock);
     return m_resultMeta;
 }
 
 
 status_t ExynosCamera3Request::setResultShot(struct camera2_shot_ext *metadata)
 {
+    Mutex::Autolock lock(m_resultShotLock);
     status_t ret = NO_ERROR;
     memcpy(&m_resultShot, metadata, sizeof(struct camera2_shot_ext));
 
@@ -676,6 +681,7 @@ status_t ExynosCamera3Request::setResultShot(struct camera2_shot_ext *metadata)
 
 status_t ExynosCamera3Request::getResultShot(struct camera2_shot_ext *metadata)
 {
+    Mutex::Autolock lock(m_resultShotLock);
     status_t ret = NO_ERROR;
     memcpy(metadata, &m_resultShot, sizeof(struct camera2_shot_ext));
 
@@ -765,6 +771,7 @@ camera3_stream_buffer_t* ExynosCamera3Request::getInputBuffer()
 
 uint64_t ExynosCamera3Request::getSensorTimestamp()
 {
+    Mutex::Autolock lock(m_resultShotLock);
     return m_resultShot.shot.dm.sensor.timeStamp;
 }
 
@@ -1333,6 +1340,31 @@ void ExynosCamera3Request::setNeedInternalFrame(bool isNeedInternalFrame)
 bool ExynosCamera3Request::getNeedInternalFrame(void)
 {
     return m_isNeedInternalFrame;
+}
+
+void ExynosCamera3Request::increasePipelineDepth(void)
+{
+    /* Keep pipeline bookkeeping independent from camera2_shot_ext.  The old
+     * read/modify/write of the whole result shot could restore stale sensor
+     * metadata, including a zero timestamp, after 3AA published its result. */
+    Mutex::Autolock lock(m_resultMetaLock);
+    m_pipelineDepth++;
+}
+
+void ExynosCamera3Request::updatePipelineDepth(void)
+{
+    uint8_t pipelineDepth = 0;
+
+    {
+        Mutex::Autolock lock(m_resultMetaLock);
+        pipelineDepth = static_cast<uint8_t>(m_pipelineDepth);
+        m_resultMeta.update(ANDROID_REQUEST_PIPELINE_DEPTH, &pipelineDepth, 1);
+    }
+
+    {
+        Mutex::Autolock lock(m_resultShotLock);
+        m_resultShot.shot.dm.request.pipelineDepth = pipelineDepth;
+    }
 }
 
 status_t ExynosCamera3Request::m_setCallbackDone(EXYNOS_REQUEST_RESULT::TYPE reqType, bool flag, Mutex *lock)
@@ -2577,6 +2609,10 @@ status_t ExynosCameraRequestManager::m_callbackPackingOutputBuffers(ExynosCamera
         }
     }
 
+    /* 8895 keeps pipeline depth outside resultShot and folds it into the
+     * final result only.  This avoids an unrelated pipeline-depth update
+     * overwriting dynamic sensor metadata. */
+    callbackRequest->updatePipelineDepth();
     resultMeta = callbackRequest->getResultMeta();
 
     /* construct result for service */
@@ -2606,7 +2642,6 @@ status_t ExynosCameraRequestManager::m_increasePipelineDepth(RequestInfoMap *map
     status_t ret = NO_ERROR;
     RequestInfoMapIterator requestIter;
     ExynosCameraRequest *request = NULL;
-    struct camera2_shot_ext shot_ext;
 
     lock->lock();
     if (map->size() < 1) {
@@ -2619,25 +2654,7 @@ status_t ExynosCameraRequestManager::m_increasePipelineDepth(RequestInfoMap *map
     requestIter = map->begin();
     while (requestIter != map->end()) {
         request = requestIter->second;
-
-        /* 1. Get result shot_ext structure from request */
-        ret = request->getResultShot(&shot_ext);
-        if (ret < 0) {
-            CLOGE("ERR(%s[%d]):getResultShot failed", __FUNCTION__, __LINE__);
-            goto func_exit;
-        }
-
-        /* 2. Increase the pipeline depth */
-        shot_ext.shot.dm.request.pipelineDepth += 1;
-
-        /* 3. Set result shot_ext structure into request */
-        ret = request->setResultShot(&shot_ext);
-        if (ret < 0) {
-            CLOGE("ERR(%s[%d]):setResultShot failed", __FUNCTION__, __LINE__);
-            goto func_exit;
-        }
-
-        /* 4. Go to next request */
+        request->increasePipelineDepth();
         requestIter++;
     }
 
