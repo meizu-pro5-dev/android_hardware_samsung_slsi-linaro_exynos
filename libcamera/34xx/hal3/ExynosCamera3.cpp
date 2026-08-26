@@ -8515,7 +8515,10 @@ status_t ExynosCamera3::m_setReprocessingBuffer(void)
     hwPictureW = captureYuvSize.w;
     hwPictureH = captureYuvSize.h;
     pictureFormat = m_parameters->getHwPictureFormat();
-    bytesPerLine[0] = hwPictureW * 2;
+    /* Keep this consistent with the fimc-is2 I1C S_FMT contract.  The
+     * driver treats a non-zero YUYV bytesperline as a pixel stride and
+     * multiplies it by two while calculating the required DMABUF size. */
+    bytesPerLine[0] = 0;
     planeSize[0] = FRAME_SIZE(
             V4L2_PIX_2_HAL_PIXEL_FORMAT(pictureFormat),
             hwPictureW, hwPictureH);
