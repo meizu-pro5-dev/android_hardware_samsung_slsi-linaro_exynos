@@ -210,7 +210,6 @@ status_t ExynosCamera3MetadataConverter::constructDefaultRequestSettings(int typ
     };
     if (m_cameraId == CAMERA_ID_BACK) {
         settings.update(ANDROID_CONTROL_AE_REGIONS, controlRegions, 5);
-        settings.update(ANDROID_CONTROL_AWB_REGIONS, controlRegions, 5);
         settings.update(ANDROID_CONTROL_AF_REGIONS, controlRegions, 5);
     }
 
@@ -4299,9 +4298,8 @@ void ExynosCamera3MetadataConverter::m_updateFaceDetectionMetaData(CameraMetadat
     int32_t faceRectangles[NUM_OF_DETECTED_FACES * RECTANGLE_MAX_INDEX];
     uint8_t faceScores[NUM_OF_DETECTED_FACES];
     uint8_t detectedFaceCount = 0;
-    int maxSensorW = 0, maxSensorH = 0;
-    ExynosRect bnsSize, bayerCropSize;
-    int xOffset = 0, yOffset = 0;
+    ExynosRect bnsSize;
+    ExynosRect bayerCropSize;
     int hwPreviewW = 0, hwPreviewH = 0;
     float scaleRatioW = 0.0f, scaleRatioH = 0.0f;
 
@@ -4319,49 +4317,49 @@ void ExynosCamera3MetadataConverter::m_updateFaceDetectionMetaData(CameraMetadat
      * Camera Metadata FD region : based on sensor active array size (e.g. max sensor size)
      * The FD region from firmware must be scaled into the size based on sensor active array size
      */
-    m_parameters->getMaxSensorSize(&maxSensorW, &maxSensorH);
-    m_parameters->getPreviewBayerCropSize(&bnsSize, &bayerCropSize);
-    if ((maxSensorW - bayerCropSize.w) / 2 > 0)
-        xOffset = ALIGN_DOWN(((maxSensorW - bayerCropSize.w) / 2), 2);
-    if ((maxSensorH - bayerCropSize.h) / 2 > 0)
-        yOffset = ALIGN_DOWN(((maxSensorH - bayerCropSize.h) / 2), 2);
-    if (m_parameters->isMcscVraOtf() == true)
-        m_parameters->getYuvSize(&hwPreviewW, &hwPreviewH, 0);
-    else
-        m_parameters->getHwVraInputSize(&hwPreviewW, &hwPreviewH);
+    memset(faceIds, 0, sizeof(faceIds));
+    memset(faceLandmarks, -1, sizeof(faceLandmarks));
+    memset(faceRectangles, 0, sizeof(faceRectangles));
+    memset(faceScores, 0, sizeof(faceScores));
+
+    if (m_parameters->getPreviewBayerCropSize(
+            &bnsSize, &bayerCropSize) != NO_ERROR) {
+        ALOGE("ERR(%s[%d]):getPreviewBayerCropSize failed", __FUNCTION__, __LINE__);
+        return;
+    }
+    m_parameters->getHwPreviewSize(&hwPreviewW, &hwPreviewH);
+    if (hwPreviewW <= 0 || hwPreviewH <= 0) {
+        ALOGE("ERR(%s[%d]):invalid preview size(%d x %d)",
+                __FUNCTION__, __LINE__, hwPreviewW, hwPreviewH);
+        return;
+    }
     scaleRatioW = (float)bayerCropSize.w / (float)hwPreviewW;
     scaleRatioH = (float)bayerCropSize.h / (float)hwPreviewH;
 
     for (int i = 0; i < NUM_OF_DETECTED_FACES; i++) {
         if (shot_ext->shot.dm.stats.faceIds[i]) {
+            const int faceIndex = detectedFaceCount;
             switch (shot_ext->shot.dm.stats.faceDetectMode) {
                 case FACEDETECT_MODE_FULL:
-                    faceLandmarks[(i * FACE_LANDMARKS_MAX_INDEX) + LEFT_EYE_X] = -1;
-                    faceLandmarks[(i * FACE_LANDMARKS_MAX_INDEX) + LEFT_EYE_Y] = -1;
-                    faceLandmarks[(i * FACE_LANDMARKS_MAX_INDEX) + RIGHT_EYE_X] = -1;
-                    faceLandmarks[(i * FACE_LANDMARKS_MAX_INDEX) + RIGHT_EYE_Y] = -1;
-                    faceLandmarks[(i * FACE_LANDMARKS_MAX_INDEX) + MOUTH_X] = -1;
-                    faceLandmarks[(i * FACE_LANDMARKS_MAX_INDEX) + MOUTH_Y] = -1;
+                    /* The 7420 firmware does not return landmarks. */
                 case FACEDETECT_MODE_SIMPLE:
-                    faceIds[i] = shot_ext->shot.dm.stats.faceIds[i];
+                    faceIds[faceIndex] = shot_ext->shot.dm.stats.faceIds[i];
                     /* Normalize the score into the range of [0, 100] */
-                    faceScores[i] = (uint8_t) ((float)shot_ext->shot.dm.stats.faceScores[i] / (255.0f / 100.0f));
+                    faceScores[faceIndex] = (uint8_t) ((float)
+                            shot_ext->shot.dm.stats.faceScores[i] / (255.0f / 100.0f));
 
-                    faceRectangles[(i * RECTANGLE_MAX_INDEX) + X1] = (int32_t) ((shot_ext->shot.dm.stats.faceRectangles[i][X1] * scaleRatioW) + xOffset);
-                    faceRectangles[(i * RECTANGLE_MAX_INDEX) + Y1] = (int32_t) ((shot_ext->shot.dm.stats.faceRectangles[i][Y1] * scaleRatioH) + yOffset);
-                    faceRectangles[(i * RECTANGLE_MAX_INDEX) + X2] = (int32_t) ((shot_ext->shot.dm.stats.faceRectangles[i][X2] * scaleRatioW) + xOffset);
-                    faceRectangles[(i * RECTANGLE_MAX_INDEX) + Y2] = (int32_t) ((shot_ext->shot.dm.stats.faceRectangles[i][Y2] * scaleRatioH) + yOffset);
-                    ALOGV("DEBUG(%s):faceIds[%d](%d), faceScores[%d](%d), original(%d,%d,%d,%d), converted(%d,%d,%d,%d)",
-                        __FUNCTION__,
-                        i, faceIds[i], i, faceScores[i],
-                        shot_ext->shot.dm.stats.faceRectangles[i][X1],
-                        shot_ext->shot.dm.stats.faceRectangles[i][Y1],
-                        shot_ext->shot.dm.stats.faceRectangles[i][X2],
-                        shot_ext->shot.dm.stats.faceRectangles[i][Y2],
-                        faceRectangles[(i * RECTANGLE_MAX_INDEX) + X1],
-                        faceRectangles[(i * RECTANGLE_MAX_INDEX) + Y1],
-                        faceRectangles[(i * RECTANGLE_MAX_INDEX) + X2],
-                        faceRectangles[(i * RECTANGLE_MAX_INDEX) + Y2]);
+                    faceRectangles[(faceIndex * RECTANGLE_MAX_INDEX) + X1] =
+                            bayerCropSize.x + (int32_t)
+                            (shot_ext->shot.dm.stats.faceRectangles[i][X1] * scaleRatioW);
+                    faceRectangles[(faceIndex * RECTANGLE_MAX_INDEX) + Y1] =
+                            bayerCropSize.y + (int32_t)
+                            (shot_ext->shot.dm.stats.faceRectangles[i][Y1] * scaleRatioH);
+                    faceRectangles[(faceIndex * RECTANGLE_MAX_INDEX) + X2] =
+                            bayerCropSize.x + (int32_t)
+                            (shot_ext->shot.dm.stats.faceRectangles[i][X2] * scaleRatioW);
+                    faceRectangles[(faceIndex * RECTANGLE_MAX_INDEX) + Y2] =
+                            bayerCropSize.y + (int32_t)
+                            (shot_ext->shot.dm.stats.faceRectangles[i][Y2] * scaleRatioH);
 
                     detectedFaceCount++;
                     break;
@@ -4377,13 +4375,6 @@ void ExynosCamera3MetadataConverter::m_updateFaceDetectionMetaData(CameraMetadat
                             shot_ext->shot.dm.stats.faceDetectMode);
                     break;
             }
-        } else {
-            faceIds[i] = 0;
-            faceScores[i] = 0;
-            faceRectangles[(i * RECTANGLE_MAX_INDEX) + X1] = 0;
-            faceRectangles[(i * RECTANGLE_MAX_INDEX) + Y1] = 0;
-            faceRectangles[(i * RECTANGLE_MAX_INDEX) + X2] = 0;
-            faceRectangles[(i * RECTANGLE_MAX_INDEX) + Y2] = 0;
         }
     }
 
