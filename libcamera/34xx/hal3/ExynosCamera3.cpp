@@ -1062,6 +1062,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
     unsigned int bytesPerLine[EXYNOS_CAMERA_BUFFER_MAX_PLANES] = {0};
     unsigned int planeSize[EXYNOS_CAMERA_BUFFER_MAX_PLANES]    = {0};
     int planeCount, width, height, maxBufferCount, startIndex;
+    int serviceBufferCount = 0;
     CameraParameters parameter;
     bool updateSize = true;
     int streamPixelFormat = 0;
@@ -1344,6 +1345,15 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 }
 
                 maxBufferCount = m_exynosconfig->current->bufInfo.num_preview_buffers;
+                serviceBufferCount = maxBufferCount;
+#ifdef M86_NATIVE_HAL3
+                serviceBufferCount =
+                        ExynosCamera3HwCapsM86::previewServiceBufferCount;
+                ALOGI("M86_NATIVE3_BUFFER preview queue=%d request=%d serviceSlots=%d",
+                      maxBufferCount,
+                      m_exynosconfig->current->bufInfo.num_request_preview_buffers,
+                      serviceBufferCount);
+#endif
                 CLOGD2("(PREVIEW)- maxBufferCount(%d)", maxBufferCount);
                 ret = m_parameters->setYuvBufferCount(maxBufferCount, outputPortId);
                 if (ret != NO_ERROR) {
@@ -1368,7 +1378,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
 
                 bufferMgr->setAllocator(newStream);
                 ret = m_allocBuffers(bufferMgr, planeCount, planeSize,
-                                     bytesPerLine, maxBufferCount, true, false);
+                                     bytesPerLine, serviceBufferCount, true, false);
                 if (ret != NO_ERROR) {
                     CLOGE2("PREVIEW stream buffer setup failed, ret(%d)", ret);
                     return ret;
@@ -6507,6 +6517,11 @@ status_t ExynosCamera3::m_updateTimestamp(ExynosCameraFrame *frame, ExynosCamera
     }
 
     m_lastFrametime = timeStamp;
+    /* Match the 88xx HAL3 behavior: m_pushResult() copies camera2_dm, so the
+     * corrected timestamp must be written back to dm as well as the boot-time
+     * vendor metadata.  Updating only udm leaves ANDROID_SENSOR_TIMESTAMP at
+     * the original zero value. */
+    shot_ext->shot.dm.sensor.timeStamp = timeStamp;
     shot_ext->shot.udm.sensor.timeStampBoot = timeStamp;
 
 #ifdef M86_NATIVE_HAL3
@@ -6734,10 +6749,38 @@ status_t ExynosCamera3::m_handlePreviewFrame(ExynosCameraFrame *frame, int pipeI
         }
     case PIPE_SCP:
         ret = frame->getDstBuffer(entity->getPipeId(), &buffer, factory->getNodeType(PIPE_SCP));
+#ifdef M86_NATIVE_HAL3
+        {
+            entity_buffer_state_t scpBufferState = ENTITY_BUFFER_STATE_NOREQ;
+            status_t stateRet = frame->getDstBufferState(
+                    entity->getPipeId(), &scpBufferState,
+                    factory->getNodeType(PIPE_SCP));
+
+            /* 88xx diverts FRAME_STATE_SKIPPED into a dedicated forced-result
+             * path instead of treating it as a normal YUV frame.  M86 uses an
+             * internal SCP buffer followed by GSC, so a skipped SCP frame has
+             * no filled service buffer to return successfully. */
+            if (ret != NO_ERROR || buffer.index < 0 ||
+                stateRet != NO_ERROR ||
+                scpBufferState == ENTITY_BUFFER_STATE_ERROR ||
+                frame->getFrameState() == FRAME_STATE_SKIPPED) {
+                ALOGW("M86_NATIVE3_RESULT generation=%u halFrame=%u "
+                      "SCP skipped ret=%d stateRet=%d state=%d index=%d",
+                      m_m86Generation, frame->getFrameCount(), ret, stateRet,
+                      scpBufferState, buffer.index);
+                if (buffer.index >= 0)
+                    m_putBuffers(m_internalScpBufferMgr, buffer.index);
+                m_completeRequestWithErrorM86(frame->getFrameCount(), true);
+                ret = NO_ERROR;
+                break;
+            }
+        }
+#else
         if (ret < 0) {
             CLOGE2("getDstBuffer fail, pipeId(%d), ret(%d)", entity->getPipeId(), ret);
             return ret;
         }
+#endif
 
         CLOGV2("SCP frameCount(%d) frame.Count(%d) index(%d)",
             ((struct camera2_stream *)buffer.addr[buffer.planeCount-1])->fcount,
@@ -7053,6 +7096,20 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
     ret = newFrame->getDstBufferState(dupBufferInfo.extScalerPipeID, &dstState);
     if (ret != NO_ERROR)
         dstState = ENTITY_BUFFER_STATE_ERROR;
+
+#ifdef M86_NATIVE_HAL3
+    /* A successful Camera3 result may never carry a zero sensor timestamp.
+     * The normal 3AA path updates it before GSC is queued; reaching this point
+     * with zero therefore means the frame bypassed valid shot metadata. */
+    if (dstState == ENTITY_BUFFER_STATE_ERROR ||
+        request->getSensorTimestamp() == 0) {
+        ALOGW("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u "
+              "reject buffer state=%d timestamp=%llu",
+              m_m86Generation, request->getKey(), newFrame->getFrameCount(),
+              dstState, request->getSensorTimestamp());
+        goto func_exit;
+    }
+#endif
 
     /* update output stream buffer information */
     streamBuffer.status = dstState == ENTITY_BUFFER_STATE_ERROR
@@ -7968,6 +8025,12 @@ bool ExynosCamera3::m_needNotify(ExynosCameraRequest *request)
 #ifdef M86_NATIVE_HAL3
 status_t ExynosCamera3::m_completeRequestWithErrorM86(uint32_t frameCount)
 {
+    return m_completeRequestWithErrorM86(frameCount, false);
+}
+
+status_t ExynosCamera3::m_completeRequestWithErrorM86(
+        uint32_t frameCount, bool drainServiceBuffers)
+{
     ExynosCameraRequest *request = m_requestMgr->getServiceRequest(frameCount);
     if (request == NULL)
         return NAME_NOT_FOUND;
@@ -8008,6 +8071,34 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(uint32_t frameCount)
             streamBuffer.status = CAMERA3_BUFFER_STATUS_ERROR;
             streamBuffer.acquire_fence = -1;
             streamBuffer.release_fence = -1;
+
+            if (drainServiceBuffers == true && streamBuffer.stream != NULL) {
+                ExynosCameraStream *stream = static_cast<ExynosCameraStream *>(
+                        streamBuffer.stream->priv);
+                ExynosCameraBufferManager *bufferMgr = NULL;
+                ExynosCameraBuffer serviceBuffer;
+                int requestIndex = -1;
+
+                if (stream != NULL)
+                    stream->getBufferManager(&bufferMgr);
+
+                /* Match the 88xx forced-result path: acquire the registered
+                 * service slot before returning it.  This removes its queued
+                 * fence and unlocks the gralloc handle.  Since M86 returns an
+                 * error buffer, an unconsumed acquire fence becomes the
+                 * release fence required by the Camera3 contract. */
+                if (bufferMgr != NULL &&
+                    bufferMgr->getBuffer(
+                            &requestIndex,
+                            EXYNOS_CAMERA_BUFFER_POSITION_IN_HAL,
+                            &serviceBuffer) == NO_ERROR) {
+                    streamBuffer.release_fence = serviceBuffer.acquireFence;
+                } else {
+                    ALOGW("M86_NATIVE3_RESULT generation=%u frame=%u "
+                          "halFrame=%u failed to drain service buffer %u",
+                          m_m86Generation, serviceFrame, frameCount, i);
+                }
+            }
 
             ResultRequest bufferResult = m_requestMgr->createResultRequest(
                     frameCount, EXYNOS_REQUEST_RESULT::CALLBACK_BUFFER_ONLY,
