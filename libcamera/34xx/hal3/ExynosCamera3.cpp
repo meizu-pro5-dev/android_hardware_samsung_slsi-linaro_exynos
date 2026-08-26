@@ -3433,7 +3433,10 @@ status_t ExynosCamera3::m_sendNotify(uint32_t frameNumber, int type)
     status_t ret = OK;
     request = m_requestMgr->getServiceRequest(frameNumber);
     frameCount = request->getKey();
-    timeStamp = request->getSensorTimestamp();
+    {
+        Mutex::Autolock lock(m_updateMetaLock);
+        timeStamp = request->getSensorTimestamp();
+    }
 
     CLOGV2("(%d)frame t(%lld), key : %d", frameCount, timeStamp, frameCount);
     switch (type) {
@@ -4723,9 +4726,9 @@ bool ExynosCamera3::m_selectBayerThreadFunc()
 
     ret = m_selectBayerQ->waitAndPopProcessQ(&frame);
     if (ret != NO_ERROR) {
-        if (ret == TIMED_OUT)
-            CLOGW2("Wait timeout");
-        else
+        /* A timeout with no pending capture is the normal idle transition.
+         * Match the 8895 lifecycle and let this request-driven worker stop. */
+        if (ret != TIMED_OUT)
             CLOGE2("Failed to waitAndPopProcessQ. ret %d", ret);
 
         goto CLEAN;
@@ -4906,6 +4909,7 @@ bool ExynosCamera3::m_selectBayerThreadFunc()
 
     m_captureQ->pushProcessQ(&frame);
 
+    /* Keep the worker alive while a capture batch is being drained. */
     return true;
 
 CLEAN:
@@ -4922,7 +4926,9 @@ CLEAN:
         m_frameMgr->deleteFrame(frame);
         frame = NULL;
     }
-    return true;
+    /* 8895 stops the selector after the capture queue is drained.  The next
+     * capture request restarts it in m_createCaptureFrameFunc(). */
+    return m_selectBayerQ->getSizeOfProcessQ() > 0;
 
 }
 
@@ -7141,6 +7147,9 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
     ResultRequest resultRequest = NULL;
     int actualFormat = 0;
     int bufIndex = -1;
+#ifdef M86_NATIVE_HAL3
+    uint64_t sensorTimestamp = 0;
+#endif
 
     unsigned int completeBufferCount = 0;
     entity_buffer_state_t dstState = ENTITY_BUFFER_STATE_COMPLETE;
@@ -7228,12 +7237,16 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
     /* A successful Camera3 result may never carry a zero sensor timestamp.
      * The normal 3AA path updates it before GSC is queued; reaching this point
      * with zero therefore means the frame bypassed valid shot metadata. */
+    {
+        Mutex::Autolock lock(m_updateMetaLock);
+        sensorTimestamp = request->getSensorTimestamp();
+    }
     if (dstState == ENTITY_BUFFER_STATE_ERROR ||
-        request->getSensorTimestamp() == 0) {
+        sensorTimestamp == 0) {
         ALOGW("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u "
               "reject buffer state=%d timestamp=%llu",
               m_m86Generation, request->getKey(), newFrame->getFrameCount(),
-              dstState, request->getSensorTimestamp());
+              dstState, sensorTimestamp);
         goto func_exit;
     }
 #endif
@@ -7290,7 +7303,7 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
     ALOGI("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u pipe=%d src=%d dst=%d timestamp=%llu status=%d release=%d",
           m_m86Generation, request->getKey(), newFrame->getFrameCount(),
           dupBufferInfo.extScalerPipeID, srcBuffer.index, dstBuffer.index,
-          request->getSensorTimestamp(), streamBuffer.status,
+          sensorTimestamp, streamBuffer.status,
           streamBuffer.release_fence);
 #endif
     m_requestMgr->callbackRequest(resultRequest);
@@ -8327,10 +8340,17 @@ status_t ExynosCamera3::m_completePendingRequestsWithErrorM86(void)
 
 status_t ExynosCamera3::m_pushResult(uint32_t frameCount, struct camera2_shot_ext *src_ext)
 {
+    /* 88xx/8895 serialize result-shot updates.  Without this lock the GSC
+     * result thread can observe a half-updated request and reject a valid
+     * buffer with timestamp zero. */
+    Mutex::Autolock lock(m_updateMetaLock);
+
     status_t ret = OK;
     ExynosCameraRequest *request = NULL;
     struct camera2_shot_ext dst_ext;
     uint8_t currentPipelineDepth = 0;
+    uint64_t currentSensorTimestamp = 0;
+    uint64_t currentTimestampBoot = 0;
 
     request = m_requestMgr->getServiceRequest(frameCount);
     if (request == NULL) {
@@ -8345,16 +8365,54 @@ status_t ExynosCamera3::m_pushResult(uint32_t frameCount, struct camera2_shot_ex
     }
 
     if (dst_ext.shot.dm.request.frameCount > src_ext->shot.dm.request.frameCount) {
-        CLOGI("INFO(%s[%d]):Skip to update result. frameCount %d requestKey %d shot.request.frameCount %d",
-                __FUNCTION__, __LINE__,
-                frameCount, request->getKey(), dst_ext.shot.dm.request.frameCount);
+        /* 8895 removes this guard because partial results may arrive twice.
+         * Keep the guard for the older 7420 metadata path, but never let it
+         * discard the first valid sensor timestamp.  Promote only timestamp
+         * fields so newer AE/AF/AWB metadata cannot be overwritten. */
+        if (dst_ext.shot.dm.sensor.timeStamp == 0 &&
+            src_ext->shot.dm.sensor.timeStamp != 0) {
+            dst_ext.shot.dm.sensor.timeStamp = src_ext->shot.dm.sensor.timeStamp;
+            dst_ext.shot.udm.sensor.timeStampBoot =
+                    src_ext->shot.udm.sensor.timeStampBoot != 0
+                    ? src_ext->shot.udm.sensor.timeStampBoot
+                    : src_ext->shot.dm.sensor.timeStamp;
+
+            ret = request->setResultShot(&dst_ext);
+            if (ret < 0) {
+                CLOGE2("setResultShot timestamp promotion failed");
+                return INVALID_OPERATION;
+            }
+
+            ret = m_metadataConverter->updateDynamicMeta(request);
+            ALOGI("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u "
+                  "promote partial timestamp=%llu srcMetaFrame=%u dstMetaFrame=%u",
+                  m_m86Generation, request->getKey(), frameCount,
+                  dst_ext.shot.dm.sensor.timeStamp,
+                  src_ext->shot.dm.request.frameCount,
+                  dst_ext.shot.dm.request.frameCount);
+        } else {
+            CLOGI("INFO(%s[%d]):Skip to update result. frameCount %d requestKey %d shot.request.frameCount %d",
+                    __FUNCTION__, __LINE__,
+                    frameCount, request->getKey(), dst_ext.shot.dm.request.frameCount);
+        }
         return ret;
     }
 
     currentPipelineDepth = dst_ext.shot.dm.request.pipelineDepth;
+    currentSensorTimestamp = dst_ext.shot.dm.sensor.timeStamp;
+    currentTimestampBoot = dst_ext.shot.udm.sensor.timeStampBoot;
     memcpy(&dst_ext.shot.dm, &src_ext->shot.dm, sizeof(struct camera2_dm));
     memcpy(&dst_ext.shot.udm, &src_ext->shot.udm, sizeof(struct camera2_udm));
     dst_ext.shot.dm.request.pipelineDepth = currentPipelineDepth;
+
+    /* A later partial result is allowed to omit sensor timing.  Do not let
+     * that partial overwrite timing already delivered by the 3AA result. */
+    if (dst_ext.shot.dm.sensor.timeStamp == 0 &&
+        currentSensorTimestamp != 0) {
+        dst_ext.shot.dm.sensor.timeStamp = currentSensorTimestamp;
+        dst_ext.shot.udm.sensor.timeStampBoot = currentTimestampBoot != 0
+                ? currentTimestampBoot : currentSensorTimestamp;
+    }
 
     ret = request->setResultShot(&dst_ext);
     if (ret < 0) {
