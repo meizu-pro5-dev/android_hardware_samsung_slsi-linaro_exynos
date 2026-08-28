@@ -181,6 +181,7 @@ public:
     virtual bool                        getUsePureBayerReprocessing(void) = 0;
     virtual bool                        isSccCapture(void) = 0;
     virtual bool                        isReprocessing(void) = 0;
+    virtual status_t                    getFastenAeStableBcropSize(int *hwBcropW, int *hwBcropH) = 0;
     virtual void                        getHwBayerCropRegion(int *w, int *h, int *x, int *y) = 0;
     virtual void                        getHwPreviewSize(int *w, int *h) = 0;
     virtual void                        getVideoSize(int *w, int *h) = 0;
@@ -311,6 +312,7 @@ public:
     virtual bool                        getUsePureBayerReprocessing(void) = 0;
     virtual bool                        isSccCapture(void) = 0;
     virtual bool                        isReprocessing(void) = 0;
+    virtual status_t                    getFastenAeStableBcropSize(int *hwBcropW, int *hwBcropH) = 0;
     virtual void                        getHwBayerCropRegion(int *w, int *h, int *x, int *y) = 0;
     virtual void                        getHwPreviewSize(int *w, int *h) = 0;
     virtual void                        getPictureSize(int *w, int *h) = 0;

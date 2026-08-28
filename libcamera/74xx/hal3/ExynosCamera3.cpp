@@ -48,7 +48,6 @@ ExynosCamera3::ExynosCamera3(int cameraId, camera_metadata_t **info):
     m_streamManager(NULL),
     m_activityControl(NULL)
 {
-    BUILD_DATE();
     m_cameraId = cameraId;
 #ifdef M86_NATIVE_HAL3
     {
@@ -8347,12 +8346,12 @@ uint32_t ExynosCamera3::m_getBayerPipeId(void)
 
 status_t ExynosCamera3::m_pushRequest(camera3_capture_request *request)
 {
-    status_t ret = OK;
+    ExynosCameraRequest *registeredRequest = NULL;
 
     CLOGV2("m_pushRequest frameCnt(%d)", request->frame_number);
 
-    ret = m_requestMgr->registerServiceRequest(request);
-    return ret;
+    registeredRequest = m_requestMgr->registerServiceRequest(request);
+    return registeredRequest != NULL ? OK : INVALID_OPERATION;
 }
 
 status_t ExynosCamera3::m_popRequest(ExynosCameraRequest **request)

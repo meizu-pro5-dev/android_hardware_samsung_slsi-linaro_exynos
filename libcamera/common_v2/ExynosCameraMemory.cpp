@@ -161,8 +161,14 @@ sp<GraphicBuffer> ExynosCameraGraphicBufferAllocator::m_alloc(int index,
     }
 
     if (planeCount == 1) {
+#ifdef M86_NATIVE_HAL3
+        /* m86 keeps the Android 10 Exynos gralloc handle contract. */
+        m_privateHandle[index] = new private_handle_t(fdArr[0], bufSize[0], grallocUsage, width, height,
+            halPixelFormat, static_cast<uint64_t>(halPixelFormat), halPixelFormat, stride, height, 0);
+#else
         m_privateHandle[index] = new private_handle_t(fdArr[0], -1, -1, bufSize[0], 0, 0, grallocUsage, width, height,
             halPixelFormat, halPixelFormat, halPixelFormat, width, height, 0);
+#endif
 
         m_privateHandle[index]->base = (uint64_t)bufAddr[0];
         m_privateHandle[index]->offset = 0;
