@@ -20,9 +20,6 @@
 #include <cutils/log.h>
 
 #include "ExynosCamera3Parameters.h"
-#ifdef M86_NATIVE_HAL3
-#include "ExynosCamera3HwCapsM86.h"
-#endif
 
 namespace android {
 
@@ -1434,7 +1431,7 @@ status_t ExynosCamera3Parameters::checkYuvSize(const int width, const int height
 
     getYuvSize(&curYuvWidth, &curYuvHeight, outputPortId);
 
-    if (m_isSupportedPreviewSize(width, height) == false) {
+    if (m_isSupportedPictureSize(width, height) == false) {
         ALOGE("ERR(%s[%d]):Invalid YUV size. %dx%d",
                 __FUNCTION__, __LINE__, width, height);
         return BAD_VALUE;
@@ -1921,24 +1918,6 @@ void ExynosCamera3Parameters::getMaxPreviewSize(int *w, int *h)
 
 int ExynosCamera3Parameters::getBayerFormat(int pipeId)
 {
-#ifdef M86_NATIVE_HAL3
-    /*
-     * The generic 34xx HAL3 returns BG16 for FLITE even when packed Bayer is
-     * enabled.  That is not the PRO 5 contract: its working 74xx HAL1 uses
-     * BG12 for the sensor DMA queue, while the kernel sensor VCI still carries
-     * RAW10 on the wire.  Keep raw-dump expansion out of the live graph.
-     */
-    switch (pipeId) {
-    case PIPE_FLITE:
-    case PIPE_3AA:
-    case PIPE_FLITE_REPROCESSING:
-    case PIPE_3AA_REPROCESSING:
-        return ExynosCamera3HwCapsM86::fliteBayerFormat;
-    default:
-        break;
-    }
-#endif
-
     int bayerFormat = V4L2_PIX_FMT_SBGGR16;
 
     switch (pipeId) {

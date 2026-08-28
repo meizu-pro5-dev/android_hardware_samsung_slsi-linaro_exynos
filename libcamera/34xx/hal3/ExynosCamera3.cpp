@@ -20,24 +20,8 @@
 #include <ui/Fence.h>
 
 #include "ExynosCamera3.h"
-#ifdef M86_NATIVE_HAL3
-#include "ExynosCamera3FrameFactoryPreviewM86.h"
-#include "ExynosCamera3FrameReprocessingFactoryM86.h"
-#endif
 
 namespace android {
-
-#ifdef M86_NATIVE_HAL3
-static Mutex gM86Native3GenerationLock;
-static uint32_t gM86Native3Generation;
-static status_t applyM86RequestCropToGsc(
-        ExynosCameraFrame *frame,
-        ExynosCamera3Parameters *parameters,
-        ExynosRect *srcRect,
-        const ExynosRect *dstRect,
-        const struct camera2_shot_ext *controlShot,
-        const char *stage);
-#endif
 
 #ifdef MONITOR_LOG_SYNC
 uint32_t ExynosCamera3::cameraSyncLogId = 0;
@@ -50,21 +34,6 @@ ExynosCamera3::ExynosCamera3(int cameraId, camera_metadata_t **info):
 {
     BUILD_DATE();
     m_cameraId = cameraId;
-#ifdef M86_NATIVE_HAL3
-    {
-        Mutex::Autolock lock(gM86Native3GenerationLock);
-        m_m86Generation = ++gM86Native3Generation;
-    }
-    m_flushInProgress = false;
-    m_m86SetBuffersResult = NO_INIT;
-    m_m86FrameFactoryCreateResult = NO_INIT;
-    m_m86FrameFactoryStartResult = NO_INIT;
-    m_m86BuffersReady = false;
-    m_m86PipesInitialized = false;
-    m_m86ReprocessingPipesInitialized = false;
-    ALOGI("M86_NATIVE3_GRAPH generation=%u camera=%d construct",
-          m_m86Generation, cameraId);
-#endif
 
     memset(m_name, 0x00, sizeof(m_name));
 
@@ -254,34 +223,6 @@ status_t  ExynosCamera3::m_setConfigInform() {
     /* Prepare buffers */
     exynosConfig.info[CONFIG_MODE::NORMAL].pipeInfo.prepare[PIPE_FLITE] = PIPE_FLITE_PREPARE_COUNT;
     exynosConfig.info[CONFIG_MODE::NORMAL].pipeInfo.prepare[PIPE_3AA] = PIPE_3AA_PREPARE_COUNT;
-
-#ifdef M86_NATIVE_HAL3
-    /* PRO 5 stage-1 hardware baseline: one 3AA owner, no Bayer capture, and
-     * twelve internal SCP NV21M buffers. Do not inherit VIDEO_MAX_FRAME
-     * service-buffer sizing from the 34xx donor. */
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_sensor_buffers =
-            ExynosCamera3HwCapsM86::sensorBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_3aa_buffers =
-            ExynosCamera3HwCapsM86::aa3BufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_bayer_buffers = 0;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_preview_buffers =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_preview_cb_buffers =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_recording_buffers =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_picture_buffers =
-            ExynosCamera3HwCapsM86::pictureBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_request_preview_buffers =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_request_callback_buffers =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_request_video_buffers =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_min_block_request = 4;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_max_block_request =
-            ExynosCamera3HwCapsM86::previewBufferCount;
-#endif
 
 #if (USE_HIGHSPEED_RECORDING)
     /* Config HIGH_SPEED 60 buffer & pipe info */
@@ -961,24 +902,10 @@ status_t ExynosCamera3::initilizeDevice(const camera3_callback_ops *callbackOps)
         }
     }
 
-#ifdef M86_NATIVE_HAL3
-    m_m86FrameFactoryCreateResult = NO_ERROR;
-    ret = m_framefactoryCreateThread->run();
-    if (ret != NO_ERROR) {
-        ALOGE("M86_NATIVE3_GRAPH frame factory thread start failed ret=%d", ret);
-        m_m86FrameFactoryCreateResult = ret;
-        return ret;
-    }
-#else
     m_framefactoryCreateThread->run();
-#endif
     m_frameMgr->start();
 
-#ifdef M86_NATIVE_HAL3
-    ALOGI("M86_NATIVE3_BUFFER picture/reprocessing worker disabled (preview-only)");
-#else
     m_startPictureBufferThread->run();
-#endif
 
     /*
          * NOTICE: Join is to avoid dual scanario's problem.
@@ -986,14 +913,6 @@ status_t ExynosCamera3::initilizeDevice(const camera3_callback_ops *callbackOps)
          * Two instance was actually different but driver accepts same instance.
          */
     m_framefactoryCreateThread->join();
-#ifdef M86_NATIVE_HAL3
-    if (m_m86FrameFactoryCreateResult != NO_ERROR) {
-        ALOGE("M86_NATIVE3_GRAPH frame factory create failed ret=%d",
-              m_m86FrameFactoryCreateResult);
-        return m_m86FrameFactoryCreateResult;
-    }
-    ALOGI("M86_NATIVE3_GRAPH frame factory create complete");
-#endif
     return ret;
 }
 
@@ -1077,16 +996,12 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
     unsigned int bytesPerLine[EXYNOS_CAMERA_BUFFER_MAX_PLANES] = {0};
     unsigned int planeSize[EXYNOS_CAMERA_BUFFER_MAX_PLANES]    = {0};
     int planeCount, width, height, maxBufferCount, startIndex;
-    int serviceBufferCount = 0;
     CameraParameters parameter;
     bool updateSize = true;
     int streamPixelFormat = 0;
     int streamPlaneCount = 0;
     int outputPortId = 0;
     int currentConfigMode = m_parameters->getConfigMode();
-#ifdef M86_NATIVE_HAL3
-    bool m86NeedsBufferAllocation = false;
-#endif
 
     /* prepare flite count init */
     m_prepareFliteCnt = 0;
@@ -1122,21 +1037,9 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
     }
 
     /* start allocation of internal buffers */
-#ifdef M86_NATIVE_HAL3
-    /* M86 must validate the complete stream first.  Starting this worker here
-     * races m_setBuffers() against checkYuvSize()/the LUT update and lets an
-     * allocation failure escape configureStreams(). */
-    m86NeedsBufferAllocation = (m_checkConfigStream == false);
-    if (m86NeedsBufferAllocation == true)
-        m_m86BuffersReady = false;
-    m_m86PipesInitialized = false;
-    m_m86ReprocessingPipesInitialized = false;
-    m_m86FrameFactoryStartResult = NO_INIT;
-#else
     if (m_checkConfigStream == false) {
         m_setBuffersThread->run(PRIORITY_DEFAULT);
     }
-#endif
 
     ret = m_streamManager->setConfig(m_exynosconfig);
     if (ret) {
@@ -1214,12 +1117,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 CLOGE("ERR(%s[%d]):Failed to releaseBuffers. ret %d",
                         __FUNCTION__, __LINE__, ret);
 
-#ifdef M86_NATIVE_HAL3
-            m86NeedsBufferAllocation = true;
-            m_m86BuffersReady = false;
-#else
             m_setBuffersThread->run(PRIORITY_DEFAULT);
-#endif
         }
     }
 
@@ -1361,15 +1259,6 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 }
 
                 maxBufferCount = m_exynosconfig->current->bufInfo.num_preview_buffers;
-                serviceBufferCount = maxBufferCount;
-#ifdef M86_NATIVE_HAL3
-                serviceBufferCount =
-                        ExynosCamera3HwCapsM86::previewServiceBufferCount;
-                ALOGI("M86_NATIVE3_BUFFER preview queue=%d request=%d serviceSlots=%d",
-                      maxBufferCount,
-                      m_exynosconfig->current->bufInfo.num_request_preview_buffers,
-                      serviceBufferCount);
-#endif
                 CLOGD2("(PREVIEW)- maxBufferCount(%d)", maxBufferCount);
                 ret = m_parameters->setYuvBufferCount(maxBufferCount, outputPortId);
                 if (ret != NO_ERROR) {
@@ -1393,12 +1282,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 CLOGD2("bytesPerLine[0](%d)", bytesPerLine[0]);
 
                 bufferMgr->setAllocator(newStream);
-                ret = m_allocBuffers(bufferMgr, planeCount, planeSize,
-                                     bytesPerLine, serviceBufferCount, true, false);
-                if (ret != NO_ERROR) {
-                    CLOGE2("PREVIEW stream buffer setup failed, ret(%d)", ret);
-                    return ret;
-                }
+                m_allocBuffers(bufferMgr, planeCount, planeSize, bytesPerLine, maxBufferCount, true, false);
 
                 privStreamInfo->setRegisterBuffer(EXYNOS_STREAM::HAL_STREAM_STS_REGISTERED);
                 privStreamInfo->setBufferManager(bufferMgr);
@@ -1428,13 +1312,6 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 }
 
                 maxBufferCount = m_exynosconfig->current->bufInfo.num_recording_buffers;
-                serviceBufferCount = maxBufferCount;
-#ifdef M86_NATIVE_HAL3
-                serviceBufferCount =
-                        ExynosCamera3HwCapsM86::processedServiceBufferCount;
-                ALOGI("M86_NATIVE3_BUFFER video queue=%d serviceSlots=%d",
-                      maxBufferCount, serviceBufferCount);
-#endif
                 CLOGD2("(VIDEO)- maxBufferCount(%d)", maxBufferCount);
                 ret = m_parameters->setYuvBufferCount(maxBufferCount, outputPortId);
                 if (ret != NO_ERROR) {
@@ -1454,13 +1331,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 planeSize[1] = width * height / 2;
 
                 bufferMgr->setAllocator(newStream);
-                ret = m_allocBuffers(bufferMgr, planeCount, planeSize,
-                                     bytesPerLine, serviceBufferCount,
-                                     false, false);
-                if (ret != NO_ERROR) {
-                    CLOGE2("VIDEO stream buffer setup failed, ret(%d)", ret);
-                    return ret;
-                }
+                m_allocBuffers(bufferMgr, planeCount, planeSize, bytesPerLine, maxBufferCount, false, false);
 
                 privStreamInfo->setRegisterBuffer(EXYNOS_STREAM::HAL_STREAM_STS_REGISTERED);
                 privStreamInfo->setBufferManager(bufferMgr);
@@ -1477,11 +1348,6 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 }
 
                 maxBufferCount = m_exynosconfig->current->bufInfo.num_picture_buffers;
-                serviceBufferCount = maxBufferCount;
-#ifdef M86_NATIVE_HAL3
-                serviceBufferCount =
-                        ExynosCamera3HwCapsM86::processedServiceBufferCount;
-#endif
                 CLOGD2("Create buffer manager(JPEG)");
                 ret =  m_createServiceBufferManager(&bufferMgr, "JPEG_STREAM_BUF");
                 if (ret < 0) {
@@ -1496,13 +1362,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                     streamPlaneCount, planeSize[0], bytesPerLine[0]);
 
                 bufferMgr->setAllocator(newStream);
-                ret = m_allocBuffers(bufferMgr, planeCount, planeSize,
-                                     bytesPerLine, serviceBufferCount,
-                                     false, false);
-                if (ret != NO_ERROR) {
-                    CLOGE2("JPEG stream buffer setup failed, ret(%d)", ret);
-                    return ret;
-                }
+                m_allocBuffers(bufferMgr, planeCount, planeSize, bytesPerLine, maxBufferCount, false, false);
 
                 CLOGD2("JPEG stream size = %d", planeSize[0]);
                 privStreamInfo->setRegisterBuffer(EXYNOS_STREAM::HAL_STREAM_STS_REGISTERED);
@@ -1534,13 +1394,6 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 }
 
                 maxBufferCount = m_exynosconfig->current->bufInfo.num_preview_cb_buffers;
-                serviceBufferCount = maxBufferCount;
-#ifdef M86_NATIVE_HAL3
-                serviceBufferCount =
-                        ExynosCamera3HwCapsM86::processedServiceBufferCount;
-                ALOGI("M86_NATIVE3_BUFFER callback queue=%d serviceSlots=%d",
-                      maxBufferCount, serviceBufferCount);
-#endif
                 ret = m_parameters->setYuvBufferCount(maxBufferCount, outputPortId);
                 if (ret != NO_ERROR) {
                     CLOGE("ERR(%s[%d]):Failed to setYuvBufferCount for CALLBACK stream. maxBufferCount %d outputPortId %d",
@@ -1563,13 +1416,7 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
                 CLOGD2("bytesPerLine[0] %d",bytesPerLine[0]);
 
                 bufferMgr->setAllocator(newStream);
-                ret = m_allocBuffers(bufferMgr, planeCount, planeSize,
-                                     bytesPerLine, serviceBufferCount,
-                                     true, false);
-                if (ret != NO_ERROR) {
-                    CLOGE2("PREVIEW callback buffer setup failed, ret(%d)", ret);
-                    return ret;
-                }
+                m_allocBuffers(bufferMgr, planeCount, planeSize, bytesPerLine, maxBufferCount, true, false);
                 privStreamInfo->setRegisterBuffer(EXYNOS_STREAM::HAL_STREAM_STS_REGISTERED);
                 privStreamInfo->setBufferManager(bufferMgr);
                 CLOGD2("preivewCallbackBufferMgr - %p", bufferMgr);
@@ -1583,101 +1430,6 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
             }
         }
     }
-
-#ifdef M86_NATIVE_HAL3
-    /* Allocate only after every stream/LUT check has completed, then join the
-     * worker before touching V4L2.  A failed ION allocation is a failed
-     * configureStreams(), never a partially configured camera. */
-    if (m86NeedsBufferAllocation == true) {
-        m_m86SetBuffersResult = NO_INIT;
-        ret = m_setBuffersThread->run(PRIORITY_DEFAULT);
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_BUFFER worker start failed ret=%d", ret);
-            m_m86SetBuffersResult = ret;
-            return ret;
-        }
-        m_setBuffersThread->join();
-        if (m_m86SetBuffersResult != NO_ERROR) {
-            ALOGE("M86_NATIVE3_BUFFER allocation failed ret=%d; abort configure",
-                  m_m86SetBuffersResult);
-            m_releaseBuffers();
-            m_m86BuffersReady = false;
-            return m_m86SetBuffersResult;
-        }
-        m_m86BuffersReady = true;
-    }
-
-    if (m_streamManager->findStream(HAL_STREAM_ID_JPEG) == true) {
-        if (m_gscBufferMgr->getAllocatedBufferCount() == 0) {
-            ret = m_setPictureBuffer();
-            if (ret != NO_ERROR) {
-                ALOGE("M86_NATIVE3_CAPTURE GSC buffer allocation failed ret=%d",
-                      ret);
-                return ret;
-            }
-        }
-        if (m_yuvCaptureBufferMgr->getAllocatedBufferCount() == 0) {
-            ret = m_setReprocessingBuffer();
-            if (ret != NO_ERROR) {
-                ALOGE("M86_NATIVE3_CAPTURE YUV buffer allocation failed ret=%d",
-                      ret);
-                return ret;
-            }
-        }
-
-        ExynosCamera3FrameFactory *captureFactory =
-                m_frameFactory[FRAME_FACTORY_TYPE_REPROCESSING];
-        if (captureFactory == NULL) {
-            ALOGE("M86_NATIVE3_CAPTURE missing reprocessing factory");
-            return NO_INIT;
-        }
-        if (captureFactory->isCreated() == false) {
-            ret = captureFactory->create();
-            if (ret != NO_ERROR) {
-                ALOGE("M86_NATIVE3_CAPTURE factory create failed ret=%d", ret);
-                return ret;
-            }
-        }
-        ret = captureFactory->initPipes();
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_CAPTURE initPipes failed ret=%d; "
-                  "abort configure", ret);
-            return ret;
-        }
-        m_m86ReprocessingPipesInitialized = true;
-    }
-
-    if (m_m86BuffersReady == false) {
-        ALOGE("M86_NATIVE3_BUFFER configure reached pipe setup without buffers");
-        return NO_INIT;
-    }
-
-    ExynosCamera3FrameFactory *m86Factory =
-            m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW];
-    if (m86Factory == NULL || m86Factory->isCreated() == false) {
-        ALOGE("M86_NATIVE3_GRAPH configure has no created preview factory");
-        return NO_INIT;
-    }
-
-    /* Move S_FMT/REQBUFS out of the asynchronous first-request path.  This is
-     * where format/count incompatibilities belong and makes their status part
-     * of configureStreams(). */
-    ret = m86Factory->initPipes();
-    if (ret != NO_ERROR) {
-        ALOGE("M86_NATIVE3_GRAPH initPipes failed ret=%d; abort configure", ret);
-        m_m86PipesInitialized = false;
-        return ret;
-    }
-    m_m86PipesInitialized = true;
-    ALOGI("M86_NATIVE3_GRAPH configure ready wire=RAW%d flite=0x%x "
-          "preview=0x%x buffers=%d/%d/%d",
-          ExynosCamera3HwCapsM86::sensorWireBitDepth,
-          ExynosCamera3HwCapsM86::fliteBayerFormat,
-          ExynosCamera3HwCapsM86::previewYuvFormat,
-          ExynosCamera3HwCapsM86::sensorBufferCount,
-          ExynosCamera3HwCapsM86::aa3BufferCount,
-          ExynosCamera3HwCapsM86::previewBufferCount);
-#endif
 
     /* Do pure bayer always reprocessing */
     m_checkConfigStream = true;
@@ -1714,46 +1466,18 @@ status_t ExynosCamera3::processCaptureRequest(camera3_capture_request *request)
     CameraMetadata meta;
     camera_metadata_entry_t entry;
 
-    if (request == NULL) {
-        ALOGE("ERR(%s[%d]):NULL request!", __FUNCTION__, __LINE__);
-        ret = BAD_VALUE;
-        goto req_err;
-    }
-
-#ifdef M86_NATIVE_HAL3
-    if (m_flushInProgress == true) {
-        ALOGW("M86_NATIVE3_REQUEST generation=%u frame=%u rejected=flush",
-              m_m86Generation, request->frame_number);
-        ret = INVALID_OPERATION;
-        goto req_err;
-    }
-    ALOGI("M86_NATIVE3_REQUEST generation=%u frame=%u outputs=%u acquire=%d settings=%s",
-          m_m86Generation, request->frame_number, request->num_output_buffers,
-          request->num_output_buffers > 0 && request->output_buffers != NULL
-                  ? request->output_buffers[0].acquire_fence : -1,
-          request->settings != NULL ? "new" : "reuse");
-#endif
-
     CLOGV2("Capture request (%d) #out(%d)", request->frame_number, request->num_output_buffers);
 
     /* 1. Wait for allocation completion of internal buffers and creation of frame factory */
     m_setBuffersThread->join();
     m_framefactoryCreateThread->join();
-#ifdef M86_NATIVE_HAL3
-    if (m_m86SetBuffersResult != NO_ERROR || m_m86BuffersReady == false ||
-        m_m86PipesInitialized == false ||
-        m_m86FrameFactoryCreateResult != NO_ERROR) {
-        ALOGE("M86_NATIVE3_REQUEST generation=%u frame=%u rejected="
-              "not-ready buffers=%d ready=%d pipes=%d factory=%d",
-              m_m86Generation, request->frame_number,
-              m_m86SetBuffersResult, m_m86BuffersReady,
-              m_m86PipesInitialized, m_m86FrameFactoryCreateResult);
-        ret = NO_INIT;
-        goto req_err;
-    }
-#endif
 
     /* 2. Check the validation of request */
+    if (request == NULL) {
+        ALOGE("ERR(%s[%d]):NULL request!", __FUNCTION__, __LINE__);
+        ret = BAD_VALUE;
+        goto req_err;
+    }
 
     /* m_streamManager->dumpCurrentStreamList(); */
 
@@ -1794,16 +1518,7 @@ status_t ExynosCamera3::processCaptureRequest(camera3_capture_request *request)
      * before receiving another request from service
      */
     ret = m_pushRequest(request);
-    if (ret != NO_ERROR) {
-        CLOGE2("Failed to register request %u, ret(%d)", request->frame_number, ret);
-        goto req_err;
-    }
     ret = m_registerStreamBuffers(request);
-    if (ret != NO_ERROR) {
-        CLOGE2("Failed to register request buffers %u, ret(%d)",
-               request->frame_number, ret);
-        goto req_err;
-    }
 
     /* 7. Calculate the timeout value for processing request based on actual fps setting */
     meta = request->settings;
@@ -1826,31 +1541,10 @@ status_t ExynosCamera3::processCaptureRequest(camera3_capture_request *request)
         ALOGV("DEBUG(%s[%d]):Start FrameFactory requestKey(%d) m_flushFlag(%d/%d)",
                 __FUNCTION__, __LINE__, request->frame_number, isRestarted, m_flushFlag);
         m_frameFactoryStartDone = false;
-#ifdef M86_NATIVE_HAL3
-        m_m86FrameFactoryStartResult = NO_INIT;
-        ret = m_frameFactoryStartThread->run();
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_GRAPH start worker launch failed ret=%d", ret);
-            m_m86FrameFactoryStartResult = ret;
-            goto req_err;
-        }
-        m_frameFactoryStartThread->join();
-        if (m_m86FrameFactoryStartResult != NO_ERROR) {
-            ALOGE("M86_NATIVE3_GRAPH synchronous start failed ret=%d",
-                  m_m86FrameFactoryStartResult);
-            ret = m_m86FrameFactoryStartResult;
-            goto req_err;
-        }
-#else
         m_frameFactoryStartThread->run();
-#endif
 
         if (m_parameters->isReprocessing() == true &&
-            m_flagStartReprocessingFrameFactory == false
-#ifdef M86_NATIVE_HAL3
-            && m_streamManager->findStream(HAL_STREAM_ID_JPEG) == true
-#endif
-            ) {
+            m_flagStartReprocessingFrameFactory == false) {
             m_frameFactoryStartThread->join();
             m_reprocessingFrameFactoryStartThread->run();
         }
@@ -1924,11 +1618,6 @@ status_t ExynosCamera3::flush()
      * This flag should be set before stoping all pipes,
      * because other func(like processCaptureRequest) must know call state about flush() entry level
      */
-#ifdef M86_NATIVE_HAL3
-    m_flushInProgress = true;
-    ALOGI("M86_NATIVE3_FLUSH generation=%u begin requests=%u frames=%zu",
-          m_m86Generation, m_requestMgr->getRequestCount(), list->size());
-#endif
     m_flushFlag = true;
     m_captureResultDoneCondition.signal();
 
@@ -1952,27 +1641,6 @@ status_t ExynosCamera3::flush()
     m_internalFrameThread->requestExit();
     m_mainThread->requestExitAndWait();
 
-#ifdef M86_NATIVE_HAL3
-    /* Wake every capture-side waiter before stopping I1S/I1C.  A thread may
-     * be blocked in selector, capture input, ISP done, or GSC/JPEG done; all
-     * four queues have to be released as one lifecycle. */
-    m_selectBayerThread->requestExit();
-    m_captureThread->requestExit();
-    m_captureStreamThread->requestExit();
-    if (m_selectBayerQ != NULL)
-        m_selectBayerQ->sendCmd(WAKE_UP);
-    if (m_captureQ != NULL)
-        m_captureQ->sendCmd(WAKE_UP);
-    if (m_reprocessingDoneQ != NULL)
-        m_reprocessingDoneQ->sendCmd(WAKE_UP);
-    if (m_pipeCaptureFrameDoneQ != NULL)
-        m_pipeCaptureFrameDoneQ->sendCmd(WAKE_UP);
-    if (m_captureSelector != NULL)
-        m_captureSelector->release();
-    m_selectBayerThread->requestExitAndWait();
-    m_captureStreamThread->requestExitAndWait();
-#endif
-
     m_captureThread->requestExit();
     if (m_sccCaptureSelector != NULL)
         m_sccCaptureSelector->wakeselectDynamicFrames();
@@ -1991,8 +1659,6 @@ status_t ExynosCamera3::flush()
         m_createRequestFrameFunc(request);
 
         m_requestWaitingList.erase(requestInfoR);
-        delete requestInfo;
-        requestInfo = NULL;
     }
 
     /* Stop pipeline */
@@ -2023,15 +1689,10 @@ status_t ExynosCamera3::flush()
         m_sccCaptureSelector->release();
 
     /* Wait until duplicateBufferThread stop */
-#ifdef M86_NATIVE_HAL3
-    m_duplicateBufferDoneQ->sendCmd(WAKE_UP);
-#endif
     m_duplicateBufferThread->requestExitAndWait();
 
     /* Wait until previewStream3AA/ISPThread stop */
-#ifndef M86_NATIVE_HAL3_NO_VRA
     m_previewStreamVRAThread->requestExitAndWait();
-#endif
     m_previewStream3AAThread->requestExitAndWait();
     m_previewStreamBayerThread->requestExitAndWait();
 
@@ -2055,16 +1716,6 @@ status_t ExynosCamera3::flush()
 
                 continue;
             }
-
-#ifdef M86_NATIVE_HAL3
-            /* Error callbacks are emitted in one ordered pass below.  Frames
-             * are detached first so no stopped pipe can retain ownership. */
-            list->erase(r);
-            curFrame->decRef();
-            m_frameMgr->deleteFrame(curFrame);
-            curFrame = NULL;
-            continue;
-#endif
 
             request = m_requestMgr->getServiceRequest(curFrame->getFrameCount());
 
@@ -2158,8 +1809,7 @@ status_t ExynosCamera3::flush()
                     resultRequest = m_requestMgr->createResultRequest(curFrame->getFrameCount(), EXYNOS_REQUEST_RESULT::CALLBACK_BUFFER_ONLY, NULL, NULL);
                     resultRequest->pushStreamBuffer(&streamBuffer);
                     m_requestMgr->callbackSequencerLock();
-                    if (request->markOutputBufferReturned(streamBuffer.stream))
-                        request->increaseCompleteBufferCount();
+                    request->increaseCompleteBufferCount();
                     m_requestMgr->callbackRequest(resultRequest);
                     m_requestMgr->callbackSequencerUnlock();
 
@@ -2184,18 +1834,6 @@ status_t ExynosCamera3::flush()
         }
     } while(0);
 
-#ifdef M86_NATIVE_HAL3
-    ret = m_clearList(&m_captureProcessList, &m_captureProcessLock);
-    if (ret != NO_ERROR)
-        ALOGW("M86_NATIVE3_FLUSH generation=%u capture-list ret=%d",
-              m_m86Generation, ret);
-
-    ret = m_completePendingRequestsWithErrorM86();
-    if (ret != NO_ERROR)
-        ALOGW("M86_NATIVE3_FLUSH generation=%u pending-result ret=%d",
-              m_m86Generation, ret);
-#endif
-
      /* Pull all internal buffers */
     for (int bufIndex = 0; bufIndex < m_fliteBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_fliteBufferMgr, bufIndex);
@@ -2205,23 +1843,14 @@ status_t ExynosCamera3::flush()
         ret = m_putBuffers(m_internalScpBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_yuvCaptureBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_yuvCaptureBufferMgr, bufIndex);
-#ifndef M86_NATIVE_HAL3_NO_VRA
     for (int bufIndex = 0; bufIndex < m_vraBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_vraBufferMgr, bufIndex);
-#endif
     for (int bufIndex = 0; bufIndex < m_gscBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_gscBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_ispBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_ispBufferMgr, bufIndex);
 
 func_exit:
-#ifdef M86_NATIVE_HAL3
-    m_requestMgr->flush();
-    m_flushWaitEnable = false;
-    m_flushInProgress = false;
-    ALOGI("M86_NATIVE3_FLUSH generation=%u complete ret=%d",
-          m_m86Generation, ret);
-#endif
     CLOGD2("-OUT-");
     return ret;
 }
@@ -2496,17 +2125,6 @@ status_t ExynosCamera3::m_previewframeHandler(ExynosCameraRequest *request, Exyn
         }
     }
 
-#ifdef M86_NATIVE_HAL3
-    /* 30C is owned by the preview MCPipe and supplies the product ISP
-     * reprocessing graph.  FLITE remains OTF and never needs a second Bayer
-     * owner. */
-    targetfactory->setRequest(PIPE_FLITE, false);
-    targetfactory->setRequest(
-            PIPE_3AC,
-            ExynosCamera3HwCapsM86::dirtyBayerReprocessing);
-    m_flagBayerRequest = false;
-#endif
-
     if (m_currentShot == NULL) {
         CLOGE2("m_currentShot is NULL. requestKey %d ret %d", request->getKey(), ret);
         request->getServiceShot(m_currentShot);
@@ -2534,19 +2152,10 @@ status_t ExynosCamera3::m_previewframeHandler(ExynosCameraRequest *request, Exyn
     ret = newFrame->setMetaData(m_currentShot);
     if (ret != NO_ERROR) {
         CLOGE2("Set metadata to frame fail, Frame count(%d), ret(%d)", frameCount, ret);
-#ifdef M86_NATIVE_HAL3
-        goto CLEAN;
-#endif
     }
 
     newFrame->setFrameCapture(captureFlag);
     newFrame->setFrameZsl(zslStreamFlag);
-
-#ifdef M86_NATIVE_HAL3
-    ALOGI("M86_NATIVE3_REQUEST generation=%u frame=%u halFrame=%u 30S=1 30C=%d SCP=%d",
-          m_m86Generation, requestKey, frameCount,
-          newFrame->getRequest(PIPE_3AC), newFrame->getRequest(PIPE_SCP));
-#endif
 
     /* newFrame->printEntity(); */
     if (m_parameters->isFlite3aaOtf() == true) {
@@ -2594,32 +2203,14 @@ status_t ExynosCamera3::m_previewframeHandler(ExynosCameraRequest *request, Exyn
             }
         }
 
-        ret = m_setupEntity(PIPE_3AA, newFrame);
-#ifdef M86_NATIVE_HAL3
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_BUFFER request=%u frame=%u PIPE_3AA setup failed ret=%d; frame not queued",
-                  requestKey, frameCount, ret);
-            goto CLEAN;
-        }
-#endif
-#ifdef M86_NATIVE_HAL3_NO_VRA
-        targetfactory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
-#else
+        m_setupEntity(PIPE_3AA, newFrame);
         if (m_parameters->isMcscVraOtf() == true) {
             targetfactory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
         } else {
             targetfactory->setFrameDoneQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
             targetfactory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_VRA], PIPE_VRA);
         }
-#endif
-        ret = targetfactory->pushFrameToPipe(&newFrame, PIPE_3AA);
-#ifdef M86_NATIVE_HAL3
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_GRAPH request=%u frame=%u PIPE_3AA queue failed ret=%d",
-                  requestKey, frameCount, ret);
-            goto CLEAN;
-        }
-#endif
+        targetfactory->pushFrameToPipe(&newFrame, PIPE_3AA);
     } else { /* TODO: Implement M2M Path */
         m_setupEntity(PIPE_FLITE_FRONT, newFrame);
         targetfactory->pushFrameToPipe(&newFrame, PIPE_FLITE_FRONT);
@@ -2686,23 +2277,12 @@ status_t ExynosCamera3::m_captureframeHandler(ExynosCameraRequest *request, Exyn
     if (m_parameters->isReprocessing() == true) {
         if (m_flagStartReprocessingFrameFactory == false)
             m_reprocessingFrameFactoryStartThread->join();
-#ifdef M86_NATIVE_HAL3
-        if (m_flagStartReprocessingFrameFactory == false) {
-            ALOGE("M86_NATIVE3_CAPTURE frame=%u reprocessing factory failed to start",
-                  frameCount);
-            return NO_INIT;
-        }
-#endif
         m_startPictureBufferThread->join();
     }
 
     requestKey = request->getKey();
 
-#ifdef M86_NATIVE_HAL3
-    targetfactory->setRequest(PIPE_ISPC_REPROCESSING, false);
-#else
     targetfactory->setRequest(PIPE_MCSC0_REPROCESSING, false);
-#endif
     if (m_parameters->isHWFCEnabled() == true) {
         targetfactory->setRequest(PIPE_HWFC_JPEG_SRC_REPROCESSING, false);
         targetfactory->setRequest(PIPE_HWFC_THUMB_SRC_REPROCESSING, false);
@@ -2740,11 +2320,7 @@ status_t ExynosCamera3::m_captureframeHandler(ExynosCameraRequest *request, Exyn
         case HAL_STREAM_ID_JPEG:
             CLOGD2("frameCount %d requestKey %d buffer-StreamType(HAL_STREAM_ID_JPEG)",
                     frameCount, request->getKey());
-#ifdef M86_NATIVE_HAL3
-            targetfactory->setRequest(PIPE_ISPC_REPROCESSING, true);
-#else
             targetfactory->setRequest(PIPE_MCSC0_REPROCESSING, true);
-#endif
 
             request->getServiceShot(&shot_ext);
             isNeedThumbnail = (shot_ext.shot.ctl.jpeg.thumbnailSize[0] > 0
@@ -2816,8 +2392,6 @@ status_t ExynosCamera3::m_captureframeHandler(ExynosCameraRequest *request, Exyn
     newFrame->setFrameServiceBayer(rawStreamFlag);
     newFrame->setFrameCapture(captureFlag);
     newFrame->setFrameZsl(zslFlag);
-    if (captureFlag)
-        m_captureCount++;
 
     m_selectBayerQ->pushProcessQ(&newFrame);
 
@@ -2832,7 +2406,6 @@ status_t ExynosCamera3::m_captureframeHandler(ExynosCameraRequest *request, Exyn
 
 status_t ExynosCamera3::m_createRequestFrameFunc(ExynosCameraRequest *request)
 {
-    status_t ret = NO_ERROR;
     int32_t factoryAddrIndex = 0;
     bool removeDupFlag = false;
 
@@ -2879,24 +2452,17 @@ status_t ExynosCamera3::m_createRequestFrameFunc(ExynosCameraRequest *request)
         ALOGV("DEBUG(%s[%d]):framefactory index(%d) maxIndex(%d) (%p)",
                 __FUNCTION__, __LINE__, i, factoryAddrIndex, factoryAddr[i]);
         frameCreateHandler = factoryAddr[i]->getFrameCreateHandler();
-        ret = (this->*frameCreateHandler)(request, factoryAddr[i]);
-#ifdef M86_NATIVE_HAL3
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_GRAPH request=%u factory=%d frame creation failed ret=%d",
-                  request->getKey(), i, ret);
-            return ret;
-        }
-#endif
+        (this->*frameCreateHandler)(request, factoryAddr[i]);
     }
 
     ALOGV("DEBUG(%s[%d]):- OUT - (F:%d)", __FUNCTION__, __LINE__, request->getKey());
-    return ret;
+    return NO_ERROR;
 }
 
 status_t ExynosCamera3::m_createInternalFrameFunc(void)
 {
     status_t ret = NO_ERROR;
-    uint32_t waitTime = 15 * 1000; /* microseconds: 15 msec as a default */
+    uint32_t waitTime = 15 * 1000000; /* 15 msec as a default */
     uint32_t maxFps = 0;
     ExynosCameraBufferManager *bufferMgr = NULL;
     ExynosCamera3FrameFactory *factory = NULL;
@@ -2954,12 +2520,12 @@ status_t ExynosCamera3::m_createInternalFrameFunc(void)
     /* 4. Attach the buffers into frame */
     maxFps = m_currentShot->shot.ctl.aa.aeTargetFpsRange[1];
     if (maxFps > 0)
-        waitTime = 1000000 / maxFps / 2; // Wait for half of the minimum frame duration, in usec.
+        waitTime = (1000 / maxFps) * 1000000 / 2; // Wait for the half of MIN frame duration(MAX fps)
     while (retryCount-- > 0) {
         if (m_parameters->isFlite3aaOtf() == false) {
             ret = m_setupEntity(PIPE_FLITE, newFrame);
             if (ret != NO_ERROR) {
-                ALOGW("WARN(%s[%d]):Get FLITE buffer failed!, framecount(%d), availableFLITEBuffer(%d), sleep(%d us/%d fps(MAX)), retryCount(%d)",
+                ALOGW("WARN(%s[%d]):Get FLITE buffer failed!, framecount(%d), availableFLITEBuffer(%d), sleep(%d ns/%d fps(MAX)), retryCount(%d)",
                         __FUNCTION__, __LINE__, newFrame->getFrameCount(),
                         m_fliteBufferMgr->getNumOfAvailableBuffer(), waitTime, maxFps, retryCount);
                 usleep(waitTime);
@@ -2975,7 +2541,7 @@ status_t ExynosCamera3::m_createInternalFrameFunc(void)
                     return ret;
                 }
 
-                ALOGW("WARN(%s[%d]):Get 3AA buffer failed!, framecount(%d), available3AABuffer(%d), sleep(%d us/%d fps(MAX)), retryCount(%d)",
+                ALOGW("WARN(%s[%d]):Get 3AA buffer failed!, framecount(%d), available3AABuffer(%d), sleep(%d ns/%d fps(MAX)), retryCount(%d)",
                         __FUNCTION__, __LINE__, newFrame->getFrameCount(),
                         m_3aaBufferMgr->getNumOfAvailableBuffer(), waitTime, maxFps, retryCount);
 
@@ -2985,10 +2551,7 @@ status_t ExynosCamera3::m_createInternalFrameFunc(void)
         }
         break;
     }
-    /* retryCount is post-decremented by the loop and becomes -1 after the
-     * final failed attempt.  Test the operation result itself so a frame
-     * without a source buffer can never fall through to the driver queue. */
-    if (ret != NO_ERROR) {
+    if (retryCount == 0 && ret != NO_ERROR) {
         ALOGE("ERR(%s[%d]):Get 3AA buffer finally failed!, framecount(%d), available3AABuffer(%d)",
                 __FUNCTION__, __LINE__, newFrame->getFrameCount(),
                 m_3aaBufferMgr->getNumOfAvailableBuffer());
@@ -2998,28 +2561,16 @@ status_t ExynosCamera3::m_createInternalFrameFunc(void)
     /* 5. Push the frame to 3AA */
     if (m_parameters->isFlite3aaOtf() == false) {
         factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_FLITE], PIPE_FLITE);
-        ret = factory->pushFrameToPipe(&newFrame, PIPE_FLITE);
+        factory->pushFrameToPipe(&newFrame, PIPE_FLITE);
     } else {
-#ifdef M86_NATIVE_HAL3_NO_VRA
-        factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
-#else
         if (m_parameters->isMcscVraOtf() == true) {
             factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
         } else {
             factory->setFrameDoneQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
             factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_VRA], PIPE_VRA);
         }
-#endif
-        ret = factory->pushFrameToPipe(&newFrame, PIPE_3AA);
+        factory->pushFrameToPipe(&newFrame, PIPE_3AA);
     }
-
-#ifdef M86_NATIVE_HAL3
-    if (ret != NO_ERROR) {
-        ALOGE("M86_NATIVE3_GRAPH internal frame=%u queue failed ret=%d",
-              newFrame->getFrameCount(), ret);
-        return ret;
-    }
-#endif
 
     return ret;
 }
@@ -3028,7 +2579,7 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
 {
     status_t ret = NO_ERROR;
     short retryCount = 4;
-    uint32_t waitTime = 15 * 1000; /* microseconds: 15 msec as a default */
+    uint32_t waitTime = 15 * 1000000; /* 15 msec as as defatul */
     uint32_t maxFps = 0;
     uint32_t pipeId = MAX_PIPE_NUM;
     uint32_t flitePrepareCnt = m_prepareFliteCnt;
@@ -3066,18 +2617,11 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
         }
 #endif
 
-#ifdef M86_NATIVE_HAL3
-        if (m_m86PipesInitialized == false) {
-            ALOGE("M86_NATIVE3_GRAPH first request rejected: pipes not configured");
-            return NO_INIT;
-        }
-#else
         ret = factory->initPipes();
         if (ret != NO_ERROR) {
             ALOGE("ERR(%s[%d]):m_previewFrameFactory->initPipes() failed", __FUNCTION__, __LINE__);
             return ret;
         }
-#endif
 
         if (m_parameters->getTpuEnabledMode() == true) {
 #if 0
@@ -3117,17 +2661,11 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
             } else {
 
                 taaBufferManager[factory->getNodeType(PIPE_3AA)] = m_3aaBufferMgr;
-#ifdef M86_NATIVE_HAL3
-                if (ExynosCamera3HwCapsM86::dirtyBayerReprocessing)
-                    taaBufferManager[factory->getNodeType(PIPE_3AC)] =
-                            m_fliteBufferMgr;
-#else
                 if (m_parameters->isUsing3acForIspc() == true)
                     taaBufferManager[factory->getNodeType(PIPE_3AC)] = m_yuvCaptureBufferMgr;
 #ifndef RAWDUMP_CAPTURE
                 else
                     taaBufferManager[factory->getNodeType(PIPE_3AC)] = m_fliteBufferMgr;
-#endif
 #endif
                 taaBufferManager[factory->getNodeType(PIPE_SCP)] = m_internalScpBufferMgr;
             }
@@ -3141,7 +2679,6 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
         }
     }
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_parameters->isMcscVraOtf() == false) {
         vraBufferManager[OUTPUT_NODE] = m_vraBufferMgr;
 
@@ -3151,7 +2688,6 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
             return ret;
         }
     }
-#endif
 
     for (int i = 0; i < MAX_NODE; i++) {
     /* If even one buffer slot is valid. call setBufferManagerToPipe() */
@@ -3234,20 +2770,15 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
 
     /* 3. Update the metadata with m_currentShot into frame */
     ret = newFrame->setMetaData(m_currentShot);
-    if (ret != NO_ERROR) {
-        ALOGE("ERR(%s[%d]):Failed to set prepare-frame metadata. framecount(%d), ret(%d)",
-              __FUNCTION__, __LINE__, newFrame->getFrameCount(), ret);
-        return ret;
-    }
 
     /* 4. Attach the buffers into frame */
     maxFps = m_currentShot->shot.ctl.aa.aeTargetFpsRange[1];
     if (maxFps > 0)
-        waitTime = 1000000 / maxFps / 2; // Wait for half of the minimum frame duration, in usec.
+        waitTime = (1000 / maxFps) * 1000000 / 2; // Wait for the half of MIN frame duration(MAX fps)
     while (retryCount-- > 0) {
         ret = m_setupEntity(pipeId, newFrame);
         if (ret != NO_ERROR) {
-            ALOGW("WARN(%s[%d]):Get %s buffer failed!, framecount(%d), availableFLITEBuffer(%d), sleep(%d us/%d fps(MAX)), retryCount(%d)",
+            ALOGW("WARN(%s[%d]):Get %s buffer failed!, framecount(%d), availableFLITEBuffer(%d), sleep(%d ns/%d fps(MAX)), retryCount(%d)",
                     __FUNCTION__, __LINE__,
                     (pipeId == PIPE_FLITE)?"PIPE_FLITE":"PIPE_3AA",
                     newFrame->getFrameCount(),
@@ -3257,7 +2788,7 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
         }
         break;
     }
-    if (ret != NO_ERROR) {
+    if (retryCount == 0 && ret != NO_ERROR) {
         ALOGE("ERR(%s[%d]):Get %s buffer finally failed!, framecount(%d), available3AABuffer(%d)",
                 __FUNCTION__, __LINE__,
                 (pipeId == PIPE_FLITE)?"PIPE_FLITE":"PIPE_3AA",
@@ -3267,24 +2798,13 @@ status_t ExynosCamera3::m_createPrepareFrameFunc(ExynosCameraRequest *request)
     }
 
     /* 5. Push the frame to 3AA */
-#ifdef M86_NATIVE_HAL3_NO_VRA
-    factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
-#else
     if (m_parameters->isMcscVraOtf() == true) {
         factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
     } else {
         factory->setFrameDoneQToPipe(m_pipeFrameDoneQ[PIPE_3AA], PIPE_3AA);
         factory->setOutputFrameQToPipe(m_pipeFrameDoneQ[PIPE_VRA], PIPE_VRA);
     }
-#endif
-    ret = factory->pushFrameToPipe(&newFrame, pipeId);
-#ifdef M86_NATIVE_HAL3
-    if (ret != NO_ERROR) {
-        ALOGE("M86_NATIVE3_GRAPH prepare frame=%u pipe=%u queue failed ret=%d",
-              newFrame->getFrameCount(), pipeId, ret);
-        return ret;
-    }
-#endif
+    factory->pushFrameToPipe(&newFrame, pipeId);
 
     /* before starting framefactory, we should set bayer prepare buffer count (max prepare count depend on 3aa count) */
     if ((factory->checkPipeThreadRunning(m_getBayerPipeId()) == false) &&
@@ -3349,13 +2869,8 @@ status_t ExynosCamera3::m_createFrameFunc(void)
 
     /* 4. Select the frame creation logic between request frame and internal frame */
     if (m_isNeedInternalFrame == true || m_requestWaitingList.empty() == true) {
-        ret = m_createInternalFrameFunc();
-        if (ret != NO_ERROR) {
-#ifdef M86_NATIVE_HAL3
-            ALOGE("M86_NATIVE3_GRAPH internal frame creation failed ret=%d", ret);
-#endif
-            return ret;
-        }
+
+        m_createInternalFrameFunc();
     }
     if (m_isNeedRequestFrame == true && m_requestWaitingList.empty() == false) {
         List<request_info_t *>::iterator r;
@@ -3365,18 +2880,10 @@ status_t ExynosCamera3::m_createFrameFunc(void)
         requestInfo = *r;
         request = requestInfo->request;
 
-        ret = m_createRequestFrameFunc(request);
+        m_createRequestFrameFunc(request);
 
         m_requestWaitingList.erase(r);
         delete requestInfo;
-
-        if (ret != NO_ERROR) {
-#ifdef M86_NATIVE_HAL3
-            ALOGE("M86_NATIVE3_GRAPH request=%u creation failed ret=%d",
-                  request->getKey(), ret);
-#endif
-            return ret;
-        }
     }
 
     return ret;
@@ -3438,8 +2945,7 @@ status_t ExynosCamera3::m_sendRawCaptureResult(ExynosCameraFrame *frame, uint32_
 
     /* 7. Request to callback the result to request manager */
     m_requestMgr->callbackSequencerLock();
-    if (request->markOutputBufferReturned(streamBuffer.stream))
-        request->increaseCompleteBufferCount();
+    request->increaseCompleteBufferCount();
     m_requestMgr->callbackRequest(resultRequest);
     m_requestMgr->callbackSequencerUnlock();
 
@@ -3525,8 +3031,7 @@ status_t ExynosCamera3::m_sendZSLCaptureResult(ExynosCameraFrame *frame, __unuse
 
     /* 6. Request to callback the result to request manager */
     m_requestMgr->callbackSequencerLock();
-    if (request->markOutputBufferReturned(streamBuffer.stream))
-        request->increaseCompleteBufferCount();
+    request->increaseCompleteBufferCount();
     m_requestMgr->callbackRequest(resultRequest);
     m_requestMgr->callbackSequencerUnlock();
 
@@ -3557,10 +3062,7 @@ status_t ExynosCamera3::m_sendNotify(uint32_t frameNumber, int type)
     status_t ret = OK;
     request = m_requestMgr->getServiceRequest(frameNumber);
     frameCount = request->getKey();
-    {
-        Mutex::Autolock lock(m_updateMetaLock);
-        timeStamp = request->getSensorTimestamp();
-    }
+    timeStamp = request->getSensorTimestamp();
 
     CLOGV2("(%d)frame t(%lld), key : %d", frameCount, timeStamp, frameCount);
     switch (type) {
@@ -3847,24 +3349,12 @@ bool ExynosCamera3::m_frameFactoryCreateThreadFunc(void)
 
     if (framefactory->isCreated() == false) {
         CLOGD2("framefactory create");
-        ret = framefactory->create();
-        if (ret != NO_ERROR) {
-            CLOGE2("framefactory create failed, ret(%d)", ret);
-#ifdef M86_NATIVE_HAL3
-            m_m86FrameFactoryCreateResult = ret;
-            loop = false;
-            goto func_exit;
-#endif
-        }
+        framefactory->create();
     } else {
         CLOGD2("framefactory already create");
     }
 
 func_exit:
-#ifdef M86_NATIVE_HAL3
-    if (m_m86FrameFactoryCreateResult != NO_ERROR)
-        return false;
-#endif
     if (0 < m_frameFactoryQ->getSizeOfProcessQ()) {
         loop = true;
     }
@@ -3884,9 +3374,6 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
 
     if (m_requestMgr->getServiceRequestCount() < 1) {
         ALOGE("ERR(%s[%d]):There is NO available request!!! \"processCaptureRequest()\" must be called, first!!!", __FUNCTION__, __LINE__);
-#ifdef M86_NATIVE_HAL3
-        m_m86FrameFactoryStartResult = INVALID_OPERATION;
-#endif
         return false;
     }
 
@@ -3894,10 +3381,6 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
     m_popRequest(&request);
     if (request == NULL) {
         ALOGE("ERR(%s[%d]):request is NULL", __FUNCTION__, __LINE__);
-#ifdef M86_NATIVE_HAL3
-        m_m86FrameFactoryStartResult = BAD_VALUE;
-#endif
-        return false;
     } else {
         request_info_t *requestInfo = new request_info_t;
         requestInfo->request = request;
@@ -3910,9 +3393,6 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
     if (ret != NO_ERROR) {
         ALOGE("ERR(%s[%d]):Failed to getServiceShot. requestKey %d ret %d",
                 __FUNCTION__, __LINE__, request->getKey(), ret);
-#ifdef M86_NATIVE_HAL3
-        m_m86FrameFactoryStartResult = ret;
-#endif
         return false;
     }
 
@@ -3924,25 +3404,12 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
     /* 3. Push the prepare frame into 3AA Pipe
      * - call initPipes()
      */
-    ret = m_createPrepareFrameFunc(request);
-    if (ret != NO_ERROR) {
-        ALOGE("ERR(%s[%d]):Failed to create prepare frame, ret %d",
-              __FUNCTION__, __LINE__, ret);
-#ifdef M86_NATIVE_HAL3
-        m_m86FrameFactoryStartResult = ret;
-#endif
-        return false;
-    }
+    m_createPrepareFrameFunc(request);
     for (uint32_t i = 0; i < prepare; i++) {
         ret = m_createFrameFunc();
-        if (ret != NO_ERROR) {
+        if (ret != NO_ERROR)
             ALOGE("ERR(%s[%d]):Failed to createFrameFunc for preparing frame. prepareCount %d/%d",
                     __FUNCTION__, __LINE__, i, prepare);
-#ifdef M86_NATIVE_HAL3
-            m_m86FrameFactoryStartResult = ret;
-            return false;
-#endif
-        }
     }
 
     factory = m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW];
@@ -3951,17 +3418,8 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
          * - call startPipes()
          * - call startInitialThreads()
          */
-        if (m_flagStartFrameFactory == false) {
-            ret = m_startFrameFactory(factory);
-            if (ret != NO_ERROR) {
-                ALOGE("ERR(%s[%d]):Failed to start preview factory, ret %d",
-                      __FUNCTION__, __LINE__, ret);
-#ifdef M86_NATIVE_HAL3
-                m_m86FrameFactoryStartResult = ret;
-#endif
-                return false;
-            }
-        }
+        if (m_flagStartFrameFactory == false)
+            m_startFrameFactory(factory);
 
         if (m_shotDoneQ != NULL)
             m_shotDoneQ->release();
@@ -3976,10 +3434,8 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
         m_mainThread->run(PRIORITY_URGENT_DISPLAY);
 
         m_previewStream3AAThread->run(PRIORITY_DEFAULT);
-#ifndef M86_NATIVE_HAL3_NO_VRA
         if (m_parameters->isMcscVraOtf() == false)
             m_previewStreamVRAThread->run(PRIORITY_DEFAULT);
-#endif
         if (m_flagBayerRequest == true)
             m_previewStreamBayerThread->run(PRIORITY_DEFAULT);
         m_duplicateBufferThread->run(PRIORITY_DEFAULT);
@@ -3997,16 +3453,9 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
     } else {
         CLOGE2("Can't start FrameFactory!!!! FrameFactory is NULL!! Prepare(%d), Request(%d)",
                 prepare, m_requestMgr != NULL ? m_requestMgr->getRequestCount(): 0);
-#ifdef M86_NATIVE_HAL3
-        m_m86FrameFactoryStartResult = NO_INIT;
-#endif
         return false;
     }
     m_frameFactoryStartDone = true;
-#ifdef M86_NATIVE_HAL3
-    m_m86FrameFactoryStartResult = NO_ERROR;
-    ALOGI("M86_NATIVE3_GRAPH synchronous first-request start complete");
-#endif
 
     return false;
 }
@@ -4022,11 +3471,7 @@ status_t ExynosCamera3::m_constructFrameFactory(void)
     for(int i = 0; i < FRAME_FACTORY_TYPE_MAX; i++)
         m_frameFactory[i] = NULL;
 
-#ifdef M86_NATIVE_HAL3
-    factory = new ExynosCamera3FrameFactoryPreviewM86(m_cameraId, m_parameters);
-#else
     factory = new ExynosCamera3FrameFactoryPreview(m_cameraId, m_parameters);
-#endif
     factory->setFrameCreateHandler(&ExynosCamera3::m_previewframeHandler);
     m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW] = factory;
     m_frameFactory[FRAME_FACTORY_TYPE_RECORDING_PREVIEW] = factory;
@@ -4034,12 +3479,7 @@ status_t ExynosCamera3::m_constructFrameFactory(void)
     m_frameFactory[FRAME_FACTORY_TYPE_DUAL_PREVIEW] = factory;
 
     if (m_parameters->isReprocessing() == true) {
-#ifdef M86_NATIVE_HAL3
-        factory = new ExynosCamera3FrameReprocessingFactoryM86(
-                m_cameraId, m_parameters);
-#else
         factory = new ExynosCamera3FrameReprocessingFactory(m_cameraId, m_parameters);
-#endif
         factory->setFrameCreateHandler(&ExynosCamera3::m_captureframeHandler);
         m_frameFactory[FRAME_FACTORY_TYPE_REPROCESSING] = factory;
     }
@@ -4056,13 +3496,6 @@ status_t ExynosCamera3::m_constructFrameFactory(void)
         factory = m_frameFactory[i];
         if ((factory != NULL) && (factory->isCreated() == false)) {
             factory->setFrameManager(m_frameMgr);
-#ifdef M86_NATIVE_HAL3
-            /* Stream configuration is not known during module initialize.
-             * Keep I1S/I1C closed for preview-only sessions and create this
-             * factory only when a BLOB stream is actually configured. */
-            if (i == FRAME_FACTORY_TYPE_REPROCESSING)
-                continue;
-#endif
             m_frameFactoryQ->pushProcessQ(&factory);
         }
     }
@@ -4088,9 +3521,6 @@ status_t ExynosCamera3::m_startFrameFactory(ExynosCamera3FrameFactory *factory)
 
     if (ret < 0) {
         CLOGW("ERR(%s[%d]):Failed to prepare FLITE", __FUNCTION__, __LINE__);
-#ifdef M86_NATIVE_HAL3
-        return ret;
-#endif
     }
 
     /* s_ctrl HAL version for selecting dvfs table */
@@ -4189,29 +3619,6 @@ status_t ExynosCamera3::m_setupReprocessingPipeline(void)
         ispBufferManager[i] = NULL;
         mcscBufferManager[i] = NULL;
     }
-
-#ifdef M86_NATIVE_HAL3
-    if (factory == NULL || factory->isCreated() == false) {
-        ALOGE("M86_NATIVE3_CAPTURE reprocessing pipeline has no factory");
-        return NO_INIT;
-    }
-
-    pipeId = PIPE_ISP_REPROCESSING;
-    ispBufferManager[factory->getNodeType(PIPE_ISP_REPROCESSING)] =
-            m_fliteBufferMgr;
-    ispBufferManager[factory->getNodeType(PIPE_ISPC_REPROCESSING)] =
-            m_yuvCaptureBufferMgr;
-    ret = factory->setBufferManagerToPipe(ispBufferManager, pipeId);
-    if (ret != NO_ERROR) {
-        ALOGE("M86_NATIVE3_CAPTURE set I1S/I1C managers failed ret=%d", ret);
-        return ret;
-    }
-    factory->setOutputFrameQToPipe(m_pipeCaptureFrameDoneQ, pipeId);
-    factory->setFrameDoneQToPipe(m_reprocessingDoneQ, pipeId);
-    ALOGI("M86_NATIVE3_CAPTURE pipeline managers 30C=%p I1C=%p",
-          m_fliteBufferMgr, m_yuvCaptureBufferMgr);
-    return NO_ERROR;
-#endif
 
     /* Setting bufferManager based on H/W pipeline */
     tempBufferManager = taaBufferManager;
@@ -4679,11 +4086,7 @@ status_t ExynosCamera3::m_getBufferManager(uint32_t pipeId, ExynosCameraBufferMa
         break;
     case PIPE_3AC:
         bufMgrList[0] = NULL;
-#ifdef M86_NATIVE_HAL3
-        bufMgrList[1] = &m_fliteBufferMgr;
-#else
         bufMgrList[1] = &m_bayerBufferMgr;
-#endif
         break;
     case PIPE_ISP:
         bufMgrList[0] = &m_ispBufferMgr;
@@ -4719,33 +4122,20 @@ status_t ExynosCamera3::m_getBufferManager(uint32_t pipeId, ExynosCameraBufferMa
         bufMgrList[1] = &m_ispReprocessingBufferMgr;
         break;
     case PIPE_ISP_REPROCESSING:
-#ifdef M86_NATIVE_HAL3
-        bufMgrList[0] = &m_fliteBufferMgr;
-        bufMgrList[1] = &m_yuvCaptureBufferMgr;
-#else
         bufMgrList[0] = &m_ispReprocessingBufferMgr;
         bufMgrList[1] = &m_yuvCaptureReprocessingBufferMgr;
-#endif
         break;
     case PIPE_ISPC_REPROCESSING:
     case PIPE_SCC_REPROCESSING:
         bufMgrList[0] = NULL;
-#ifdef M86_NATIVE_HAL3
-        bufMgrList[1] = &m_yuvCaptureBufferMgr;
-#else
         bufMgrList[1] = &m_yuvCaptureReprocessingBufferMgr;
-#endif
         break;
     case PIPE_MCSC_REPROCESSING:
         bufMgrList[0] = &m_yuvCaptureBufferMgr;
         bufMgrList[1] = &m_yuvCaptureReprocessingBufferMgr;
         break;
     case PIPE_GSC_REPROCESSING:
-#ifdef M86_NATIVE_HAL3
-        bufMgrList[0] = &m_yuvCaptureBufferMgr;
-#else
         bufMgrList[0] = &m_yuvCaptureReprocessingBufferMgr;
-#endif
         bufMgrList[1] = &m_gscBufferMgr;
         break;
 
@@ -4858,9 +4248,9 @@ bool ExynosCamera3::m_selectBayerThreadFunc()
 
     ret = m_selectBayerQ->waitAndPopProcessQ(&frame);
     if (ret != NO_ERROR) {
-        /* A timeout with no pending capture is the normal idle transition.
-         * Match the 8895 lifecycle and let this request-driven worker stop. */
-        if (ret != TIMED_OUT)
+        if (ret == TIMED_OUT)
+            CLOGW2("Wait timeout");
+        else
             CLOGE2("Failed to waitAndPopProcessQ. ret %d", ret);
 
         goto CLEAN;
@@ -5041,7 +4431,6 @@ bool ExynosCamera3::m_selectBayerThreadFunc()
 
     m_captureQ->pushProcessQ(&frame);
 
-    /* Keep the worker alive while a capture batch is being drained. */
     return true;
 
 CLEAN:
@@ -5058,9 +4447,7 @@ CLEAN:
         m_frameMgr->deleteFrame(frame);
         frame = NULL;
     }
-    /* 8895 stops the selector after the capture queue is drained.  The next
-     * capture request restarts it in m_createCaptureFrameFunc(). */
-    return m_selectBayerQ->getSizeOfProcessQ() > 0;
+    return true;
 
 }
 
@@ -5224,7 +4611,6 @@ status_t ExynosCamera3::m_getBayerBuffer(uint32_t pipeId, uint32_t frameCount, E
     camera2_stream *shot_stream = NULL;
     ExynosCameraFrame *inListFrame = NULL;
     ExynosCameraFrame *bayerFrame = NULL;
-    int32_t bayerDstPos = 0;
 
     if (m_parameters->isReprocessing() == false || selector == NULL) {
         CLOGE2("INVALID_OPERATION, isReprocessing(%s) or bayerFrame is NULL",
@@ -5233,32 +4619,15 @@ status_t ExynosCamera3::m_getBayerBuffer(uint32_t pipeId, uint32_t frameCount, E
         goto CLEAN;
     }
 
-#ifdef M86_NATIVE_HAL3
-    if (m_parameters->getReprocessingBayerMode() ==
-            REPROCESSING_BAYER_MODE_DIRTY_ALWAYS_ON ||
-        m_parameters->getReprocessingBayerMode() ==
-            REPROCESSING_BAYER_MODE_DIRTY_DYNAMIC) {
-        ExynosCamera3FrameFactory *previewFactory =
-                m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW];
-        if (previewFactory == NULL) {
-            CLOGE2("M86_NATIVE3_CAPTURE preview factory is NULL");
-            ret = NO_INIT;
-            goto CLEAN;
-        }
-        bayerDstPos = previewFactory->getNodeType(PIPE_3AC);
-    }
-#endif
-
     selector->setWaitTime(200000000);
-    bayerFrame = selector->selectCaptureFrames(
-            1, frameCount, pipeId, isSrc, retryCount, bayerDstPos);
+    bayerFrame = selector->selectCaptureFrames(1, frameCount, pipeId, isSrc, retryCount, 0);
     if (bayerFrame == NULL) {
         CLOGE2("bayerFrame is NULL");
         ret = INVALID_OPERATION;
         goto CLEAN;
     }
 
-    ret = bayerFrame->getDstBuffer(pipeId, buffer, bayerDstPos);
+    ret = bayerFrame->getDstBuffer(pipeId, buffer);
     if (ret < 0) {
         CLOGE2("getDstBuffer fail, pipeId(%d), ret(%d)", pipeId, ret);
         goto CLEAN;
@@ -5353,11 +4722,6 @@ bool ExynosCamera3::m_captureStreamThreadFunc(void)
 
     frameCount = frame->getFrameCount();
     pipeId = entity->getPipeId();
-    request = m_requestMgr->getServiceRequest(frameCount);
-    if (request == NULL) {
-        CLOGE2("getServiceRequest failed. frameCount %d", frameCount);
-        goto FUNC_EXIT;
-    }
 
     CLOGD2("captureStream frame->frameCnt(%d), entityID(%d)", frameCount, pipeId);
 
@@ -5387,12 +4751,17 @@ bool ExynosCamera3::m_captureStreamThreadFunc(void)
             // In dirty bayer case, the meta is updated if the current request
             // is reprocessing only(i.e. Internal frame is created on preview path).
             // Preview path will update the meta if the current request have preview frame
-            if (request->getNeedInternalFrame() == true) {
+            ExynosCameraRequest* request = m_requestMgr->getServiceRequest(frameCount);
+            if (request == NULL) {
+                CLOGE2("getServiceRequest failed");
+            } else {
+                if(request->getNeedInternalFrame() == true) {
                     ret = m_pushResult(frameCount, shot_ext);
                     if (ret != NO_ERROR) {
                         CLOGE2("Failed to pushResult. framecount %d ret %d", frameCount, ret);
                         goto FUNC_EXIT;
                     }
+                }
             }
         }
 
@@ -5626,29 +4995,11 @@ status_t ExynosCamera3::m_handleIsChainDone(ExynosCameraFrame *frame)
         dstRect.fullH = pictureH;
         dstRect.colorFormat = JPEG_INPUT_COLOR_FMT;
 #endif
-#ifdef M86_NATIVE_HAL3
-        {
-            struct camera2_shot_ext captureControl;
-            memset(&captureControl, 0, sizeof(captureControl));
-            ret = request->getServiceShot(&captureControl);
-            if (ret == NO_ERROR) {
-                ret = applyM86RequestCropToGsc(
-                        frame, m_parameters, &srcRect, &dstRect,
-                        &captureControl, "capture-full");
-            }
-            if (ret != NO_ERROR) {
-                CLOGE2("M86 capture crop failed, frameCount(%d), ret(%d)",
-                       frame->getFrameCount(), ret);
-                return ret;
-            }
-        }
-#else
         ret = getCropRectAlign(srcRect.w,  srcRect.h,
                 pictureW,   pictureH,
                 &srcRect.x, &srcRect.y,
                 &srcRect.w, &srcRect.h,
                 2, 2, 0, zoomRatio);
-#endif
 
         ret = frame->setSrcRect(pipeId_gsc, &srcRect);
         ret = frame->setDstRect(pipeId_gsc, &dstRect);
@@ -6182,7 +5533,6 @@ status_t ExynosCamera3::m_handleYuvCaptureFrame(ExynosCameraFrame *frame)
         ///////////////////////////////////////////////////////////
 
         // Thumbnail image is currently not used
-#ifndef M86_NATIVE_HAL3
         ret = frame->getDstBuffer(pipeId_src, &dstBuffer, factory->getNodeType(PIPE_MCSC4_REPROCESSING));
         if (ret != NO_ERROR) {
             CLOGE2("Failed to getDstBuffer. pipeId %d node %d ret %d",
@@ -6196,16 +5546,9 @@ status_t ExynosCamera3::m_handleYuvCaptureFrame(ExynosCameraFrame *frame)
             CLOGI2("INFO(%s[%d]): Thumbnail image disposed at pipeId %d node %d, FrameCnt %d",
                     pipeId_src, PIPE_MCSC4_REPROCESSING, frame->getFrameCount());
         }
-#endif
 
         if (m_parameters->needGSCForCapture(getCameraId()) == true) {
-#ifdef M86_NATIVE_HAL3
-            ret = frame->getDstBuffer(
-                    pipeId_src, &srcBuffer,
-                    factory->getNodeType(PIPE_ISPC_REPROCESSING));
-#else
             ret = frame->getDstBuffer(pipeId_src, &srcBuffer);
-#endif
             if (ret < 0)
                 CLOGE2("getDstBuffer fail, pipeId(%d), ret(%d)", pipeId_src, ret);
 
@@ -6269,29 +5612,11 @@ status_t ExynosCamera3::m_handleYuvCaptureFrame(ExynosCameraFrame *frame)
             dstRect.fullH = pictureH;
             dstRect.colorFormat = JPEG_INPUT_COLOR_FMT;
 #endif
-#ifdef M86_NATIVE_HAL3
-            {
-                struct camera2_shot_ext captureControl;
-                memset(&captureControl, 0, sizeof(captureControl));
-                ret = request->getServiceShot(&captureControl);
-                if (ret == NO_ERROR) {
-                    ret = applyM86RequestCropToGsc(
-                            frame, m_parameters, &srcRect, &dstRect,
-                            &captureControl, "capture");
-                }
-                if (ret != NO_ERROR) {
-                    CLOGE2("M86 capture crop failed, frameCount(%d), ret(%d)",
-                           frame->getFrameCount(), ret);
-                    return ret;
-                }
-            }
-#else
             ret = getCropRectAlign(srcRect.w,  srcRect.h,
                     pictureW,   pictureH,
                     &srcRect.x, &srcRect.y,
                     &srcRect.w, &srcRect.h,
                     2, 2, 0, zoomRatio);
-#endif
 
             ret = frame->setSrcRect(pipeId_gsc, &srcRect);
             ret = frame->setDstRect(pipeId_gsc, &dstRect);
@@ -6714,17 +6039,8 @@ bool ExynosCamera3::m_previewStreamFunc(ExynosCameraFrame *newFrame, int pipeId)
     //CLOGD2("---------------------------------------------");
 
     if (newFrame->isComplete() == true) {
-#ifdef M86_NATIVE_HAL3
-        ExynosCameraRequest *completedRequest =
-                m_requestMgr->getServiceRequest(newFrame->getFrameCount());
-        if (completedRequest != NULL &&
-            completedRequest->getCallbackDone(
-                    EXYNOS_REQUEST_RESULT::CALLBACK_NOTIFY_ONLY) == false) {
-            m_sendNotify(newFrame->getFrameCount(), type);
-        }
-#else
+
         m_sendNotify(newFrame->getFrameCount(), type);
-#endif
 
         CLOGV2("newFrame->getFrameCount(%d)", newFrame->getFrameCount());
 
@@ -6784,18 +6100,7 @@ status_t ExynosCamera3::m_updateTimestamp(ExynosCameraFrame *frame, ExynosCamera
     }
 
     m_lastFrametime = timeStamp;
-    /* Match the 88xx HAL3 behavior: m_pushResult() copies camera2_dm, so the
-     * corrected timestamp must be written back to dm as well as the boot-time
-     * vendor metadata.  Updating only udm leaves ANDROID_SENSOR_TIMESTAMP at
-     * the original zero value. */
-    shot_ext->shot.dm.sensor.timeStamp = timeStamp;
     shot_ext->shot.udm.sensor.timeStampBoot = timeStamp;
-
-#ifdef M86_NATIVE_HAL3
-    ALOGI("M86_NATIVE3_RESULT generation=%u halFrame=%u driverFrame=%u timestamp=%llu metadata=ready",
-          m_m86Generation, frame->getFrameCount(),
-          shot_ext->shot.dm.request.frameCount, timeStamp);
-#endif
 
     if (flagPushResult == true)
         ret = m_pushResult(frame->getFrameCount(), shot_ext);
@@ -7009,45 +6314,14 @@ status_t ExynosCamera3::m_handlePreviewFrame(ExynosCameraFrame *frame, int pipeI
                     break;
                 }
             }
-#ifdef M86_NATIVE_HAL3
-            ALOGI("M86_NATIVE3_BUFFER generation=%u halFrame=%u 30C=%d returned ret=%d",
-                  m_m86Generation, frame->getFrameCount(), t3acBuffer.index, ret);
-#endif
         }
+
     case PIPE_SCP:
         ret = frame->getDstBuffer(entity->getPipeId(), &buffer, factory->getNodeType(PIPE_SCP));
-#ifdef M86_NATIVE_HAL3
-        {
-            entity_buffer_state_t scpBufferState = ENTITY_BUFFER_STATE_NOREQ;
-            status_t stateRet = frame->getDstBufferState(
-                    entity->getPipeId(), &scpBufferState,
-                    factory->getNodeType(PIPE_SCP));
-
-            /* 88xx diverts FRAME_STATE_SKIPPED into a dedicated forced-result
-             * path instead of treating it as a normal YUV frame.  M86 uses an
-             * internal SCP buffer followed by GSC, so a skipped SCP frame has
-             * no filled service buffer to return successfully. */
-            if (ret != NO_ERROR || buffer.index < 0 ||
-                stateRet != NO_ERROR ||
-                scpBufferState == ENTITY_BUFFER_STATE_ERROR ||
-                frame->getFrameState() == FRAME_STATE_SKIPPED) {
-                ALOGW("M86_NATIVE3_RESULT generation=%u halFrame=%u "
-                      "SCP skipped ret=%d stateRet=%d state=%d index=%d",
-                      m_m86Generation, frame->getFrameCount(), ret, stateRet,
-                      scpBufferState, buffer.index);
-                if (buffer.index >= 0)
-                    m_putBuffers(m_internalScpBufferMgr, buffer.index);
-                m_completeRequestWithErrorM86(frame->getFrameCount(), true);
-                ret = NO_ERROR;
-                break;
-            }
-        }
-#else
         if (ret < 0) {
             CLOGE2("getDstBuffer fail, pipeId(%d), ret(%d)", entity->getPipeId(), ret);
             return ret;
         }
-#endif
 
         CLOGV2("SCP frameCount(%d) frame.Count(%d) index(%d)",
             ((struct camera2_stream *)buffer.addr[buffer.planeCount-1])->fcount,
@@ -7073,19 +6347,7 @@ status_t ExynosCamera3::m_handlePreviewFrame(ExynosCameraFrame *frame, int pipeI
 #endif
         }
 
-        ret = m_generateDuplicateBuffers(frame, entity->getPipeId());
-        if (ret != NO_ERROR) {
-#ifdef M86_NATIVE_HAL3
-            ALOGE("M86_NATIVE3_BUFFER generation=%u halFrame=%u SCP->GSC submit failed ret=%d",
-                  m_m86Generation, frame->getFrameCount(), ret);
-            if (buffer.index >= 0)
-                m_putBuffers(m_internalScpBufferMgr, buffer.index);
-            m_completeRequestWithErrorM86(frame->getFrameCount());
-            ret = NO_ERROR;
-#else
-            return ret;
-#endif
-        }
+        m_generateDuplicateBuffers(frame, entity->getPipeId());
 
         break;
     case PIPE_VRA:
@@ -7192,9 +6454,6 @@ status_t ExynosCamera3::m_handlePreviewFrame(ExynosCameraFrame *frame, int pipeI
 status_t ExynosCamera3::m_generateDuplicateBuffers(ExynosCameraFrame *frame, int pipeIdSrc)
 {
     status_t ret = NO_ERROR;
-#ifdef M86_NATIVE_HAL3
-    uint32_t processedOutputCount = 0;
-#endif
     ExynosCameraRequest *halRequest = NULL;
     camera3_capture_request *serviceRequest = NULL;
     const camera3_stream_buffer_t *targetBuffer = NULL;
@@ -7249,58 +6508,21 @@ status_t ExynosCamera3::m_generateDuplicateBuffers(ExynosCameraFrame *frame, int
             case HAL_STREAM_ID_RAW:
                 break;
             case HAL_STREAM_ID_PREVIEW:
-                ret = m_doDestCSC(true, frame, pipeIdSrc, streamId, PIPE_GSC);
-#ifdef M86_NATIVE_HAL3
-                if (ret == NO_ERROR)
-                    ++processedOutputCount;
-#endif
+                m_doDestCSC(true, frame, pipeIdSrc, streamId, PIPE_GSC);
                 break;
             case HAL_STREAM_ID_VIDEO:
-                ret = m_doDestCSC(true, frame, pipeIdSrc, streamId, PIPE_GSC_VIDEO);
-#ifdef M86_NATIVE_HAL3
-                if (ret == NO_ERROR)
-                    ++processedOutputCount;
-#endif
+                m_doDestCSC(true, frame, pipeIdSrc, streamId, PIPE_GSC_VIDEO);
                 break;
             case HAL_STREAM_ID_JPEG:
                 break;
             case HAL_STREAM_ID_CALLBACK:
-                ret = m_doDestCSC(true, frame, pipeIdSrc, streamId, PIPE_GSC);
-#ifdef M86_NATIVE_HAL3
-                if (ret == NO_ERROR)
-                    ++processedOutputCount;
-#endif
+                m_doDestCSC(true, frame, pipeIdSrc, streamId, PIPE_GSC);
                 break;
             default:
                 break;
             }
-            if (ret != NO_ERROR)
-                return ret;
         }
     }
-
-#ifdef M86_NATIVE_HAL3
-    /* Camera3 may submit a JPEG-only request inside a configuration which
-     * also contains preview.  Such a request still produces an internal SCP
-     * buffer, but no duplicate GSC completion exists to release it. */
-    if (processedOutputCount == 0) {
-        ExynosCamera3FrameFactory *previewFactory =
-                m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW];
-        ExynosCameraBuffer scpBuffer;
-        scpBuffer.index = -1;
-        if (previewFactory == NULL)
-            return NO_INIT;
-        ret = frame->getDstBuffer(
-                pipeIdSrc, &scpBuffer,
-                previewFactory->getNodeType(PIPE_SCP));
-        if (ret != NO_ERROR || scpBuffer.index < 0)
-            return ret != NO_ERROR ? ret : BAD_VALUE;
-        ret = m_putBuffers(m_internalScpBufferMgr, scpBuffer.index);
-        ALOGI("M86_NATIVE3_BUFFER generation=%u halFrame=%u "
-              "JPEG-only SCP=%d returned ret=%d",
-              m_m86Generation, frame->getFrameCount(), scpBuffer.index, ret);
-    }
-#endif
 
     return ret;
 }
@@ -7319,21 +6541,10 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
     ResultRequest resultRequest = NULL;
     int actualFormat = 0;
     int bufIndex = -1;
-#ifdef M86_NATIVE_HAL3
-    uint64_t sensorTimestamp = 0;
-#endif
 
     unsigned int completeBufferCount = 0;
-    entity_buffer_state_t dstState = ENTITY_BUFFER_STATE_COMPLETE;
 
     ExynosCameraBufferManager *bufferMgr = NULL;
-#ifdef M86_NATIVE_HAL3
-    bool bufferCallbackSent = false;
-    bool srcBufferReturned = false;
-#endif
-
-    srcBuffer.index = -1;
-    dstBuffer.index = -1;
 
     ret = m_duplicateBufferDoneQ->waitAndPopProcessQ(&newFrame);
     if (ret < 0) {
@@ -7384,62 +6595,18 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
         goto func_exit;
     }
 
-    request = m_requestMgr->getServiceRequest(newFrame->getFrameCount());
-#ifdef M86_NATIVE_HAL3
-    if (request == NULL) {
-        ALOGW("M86_NATIVE3_RESULT generation=%u halFrame=%u dropped-after-flush",
-              m_m86Generation, newFrame->getFrameCount());
-        ret = newFrame->getSrcBuffer(dupBufferInfo.extScalerPipeID, &srcBuffer);
-        if (ret == NO_ERROR && srcBuffer.index >= 0) {
-            m_putBuffers(m_internalScpBufferMgr, srcBuffer.index);
-            srcBufferReturned = true;
-        }
-        if (dstBuffer.index >= 0)
-            m_putBuffers(bufferMgr, dstBuffer.index);
-        dstBuffer.index = -1;
-        goto func_exit;
-    }
-#endif
-
-    ret = newFrame->getDstBufferState(dupBufferInfo.extScalerPipeID, &dstState);
-    if (ret != NO_ERROR)
-        dstState = ENTITY_BUFFER_STATE_ERROR;
-
-#ifdef M86_NATIVE_HAL3
-    /* A successful Camera3 result may never carry a zero sensor timestamp.
-     * The normal 3AA path updates it before GSC is queued; reaching this point
-     * with zero therefore means the frame bypassed valid shot metadata. */
-    {
-        Mutex::Autolock lock(m_updateMetaLock);
-        sensorTimestamp = request->getSensorTimestamp();
-    }
-    if (dstState == ENTITY_BUFFER_STATE_ERROR ||
-        sensorTimestamp == 0) {
-        ALOGW("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u "
-              "reject buffer state=%d timestamp=%llu",
-              m_m86Generation, request->getKey(), newFrame->getFrameCount(),
-              dstState, sensorTimestamp);
-        goto func_exit;
-    }
-#endif
-
     /* update output stream buffer information */
-    streamBuffer.status = dstState == ENTITY_BUFFER_STATE_ERROR
-            ? CAMERA3_BUFFER_STATUS_ERROR : CAMERA3_BUFFER_STATUS_OK;
+    streamBuffer.status = CAMERA3_BUFFER_STATUS_OK;
     streamBuffer.acquire_fence = -1;
-    streamBuffer.release_fence = dstBuffer.releaseFence;
+    streamBuffer.release_fence = -1;
+
+    request = m_requestMgr->getServiceRequest(newFrame->getFrameCount());
 
     resultRequest = m_requestMgr->createResultRequest(newFrame->getFrameCount(), EXYNOS_REQUEST_RESULT::CALLBACK_BUFFER_ONLY, NULL, NULL);
-    if (resultRequest == NULL) {
-        CLOGE2("Failed to create buffer result, frameCount(%d)",
-               newFrame->getFrameCount());
-        goto func_exit;
-    }
     resultRequest->pushStreamBuffer(&streamBuffer);
 
     m_requestMgr->callbackSequencerLock();
-    if (request->markOutputBufferReturned(streamBuffer.stream))
-        request->increaseCompleteBufferCount();
+    request->increaseCompleteBufferCount();
     request->increaseDuplicateBufferCount();
     completeBufferCount = request->getNumOfOutputBuffer();
     if (newFrame->getFrameCapture() == true)
@@ -7466,42 +6633,12 @@ bool ExynosCamera3::m_duplicateBufferThreadFunc(void)
             if (ret < 0) {
                 CLOGE2("put Buffer fail");
             }
-#ifdef M86_NATIVE_HAL3
-            srcBufferReturned = true;
-#endif
         }
     }
-#ifdef M86_NATIVE_HAL3
-    ALOGI("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u pipe=%d src=%d dst=%d timestamp=%llu status=%d release=%d",
-          m_m86Generation, request->getKey(), newFrame->getFrameCount(),
-          dupBufferInfo.extScalerPipeID, srcBuffer.index, dstBuffer.index,
-          sensorTimestamp, streamBuffer.status,
-          streamBuffer.release_fence);
-#endif
     m_requestMgr->callbackRequest(resultRequest);
     m_requestMgr->callbackSequencerUnlock();
-#ifdef M86_NATIVE_HAL3
-    bufferCallbackSent = true;
-#endif
 
 func_exit:
-#ifdef M86_NATIVE_HAL3
-    if (newFrame != NULL && bufferCallbackSent == false) {
-        if (srcBufferReturned == false) {
-            if (srcBuffer.index < 0)
-                newFrame->getSrcBuffer(dupBufferInfo.extScalerPipeID, &srcBuffer);
-            if (srcBuffer.index >= 0)
-                m_putBuffers(m_internalScpBufferMgr, srcBuffer.index);
-        }
-        if (dstBuffer.index >= 0 && bufferMgr != NULL)
-            m_putBuffers(bufferMgr, dstBuffer.index);
-
-        if (request == NULL)
-            request = m_requestMgr->getServiceRequest(newFrame->getFrameCount());
-        if (request != NULL)
-            m_completeRequestWithErrorM86(newFrame->getFrameCount());
-    }
-#endif
     if (newFrame != NULL ) {
         newFrame->decRef();
         m_frameMgr->deleteFrame(newFrame);;
@@ -7510,183 +6647,6 @@ func_exit:
 
     return true;
 }
-
-#ifdef M86_NATIVE_HAL3
-static int clampM86CropCoordinate(int value, int minimum, int maximum)
-{
-    if (value < minimum)
-        return minimum;
-    if (value > maximum)
-        return maximum;
-    return value;
-}
-
-/*
- * The PRO 5 HAL1 path keeps 3AA/ISP/SCP geometry fixed and performs live
- * digital zoom in the external GSC.  Preserve that hardware contract here:
- * translate this frame's Camera3 active-array crop into the completed SCP
- * buffer, then let PIPE_GSC scale it to the service stream.
- */
-static status_t applyM86RequestCropToGsc(ExynosCameraFrame *frame,
-                                         ExynosCamera3Parameters *parameters,
-                                         ExynosRect *srcRect,
-                                         const ExynosRect *dstRect,
-                                         const struct camera2_shot_ext *controlShot,
-                                         const char *stage)
-{
-    struct camera2_shot_ext shotExt;
-    int activeW = 0;
-    int activeH = 0;
-    int requestX;
-    int requestY;
-    int requestW;
-    int requestH;
-    int baseX;
-    int baseY;
-    int baseW;
-    int baseH;
-    int viewX;
-    int viewY;
-    int viewW;
-    int viewH;
-    int mappedX;
-    int mappedY;
-    int mappedW;
-    int mappedH;
-    int centerX;
-    int centerY;
-    int minCropW;
-    int minCropH;
-
-    if (frame == NULL || parameters == NULL || srcRect == NULL ||
-            dstRect == NULL || srcRect->w <= 0 || srcRect->h <= 0 ||
-            dstRect->w <= 0 || dstRect->h <= 0) {
-        return BAD_VALUE;
-    }
-
-    memset(&shotExt, 0, sizeof(shotExt));
-    if (controlShot != NULL) {
-        memcpy(&shotExt, controlShot, sizeof(shotExt));
-    } else {
-        status_t ret = frame->getMetaData(&shotExt);
-        if (ret != NO_ERROR)
-            return ret;
-    }
-
-    parameters->getMaxSensorSize(&activeW, &activeH);
-    if (activeW <= 0 || activeH <= 0)
-        return BAD_VALUE;
-
-    requestX = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[0]);
-    requestY = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[1]);
-    requestW = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[2]);
-    requestH = static_cast<int>(shotExt.shot.ctl.scaler.cropRegion[3]);
-    if (requestW <= 0 || requestH <= 0) {
-        requestX = 0;
-        requestY = 0;
-        requestW = activeW;
-        requestH = activeH;
-    }
-
-    requestW = requestW < activeW ? requestW : activeW;
-    requestH = requestH < activeH ? requestH : activeH;
-    requestX = clampM86CropCoordinate(requestX, 0, activeW - requestW);
-    requestY = clampM86CropCoordinate(requestY, 0, activeH - requestH);
-
-    /* Largest active-array viewport represented by the aspect-correct SCP
-     * buffer.  A full 4:3 Camera3 crop therefore maps to the full 16:9 SCP
-     * image without applying the aspect crop twice. */
-    baseW = activeW;
-    baseH = static_cast<int>((static_cast<int64_t>(activeW) * srcRect->h) /
-                             srcRect->w);
-    if (baseH > activeH) {
-        baseH = activeH;
-        baseW = static_cast<int>((static_cast<int64_t>(activeH) * srcRect->w) /
-                                 srcRect->h);
-    }
-    baseX = (activeW - baseW) / 2;
-    baseY = (activeH - baseH) / 2;
-
-    /* Camera3 cropRegion normally retains the active-array aspect ratio.
-     * Select the part of it matching this output stream before mapping it
-     * into SCP coordinates. */
-    viewW = requestW;
-    viewH = static_cast<int>((static_cast<int64_t>(viewW) * dstRect->h) /
-                             dstRect->w);
-    if (viewH > requestH) {
-        viewH = requestH;
-        viewW = static_cast<int>((static_cast<int64_t>(viewH) * dstRect->w) /
-                                 dstRect->h);
-    }
-    if (viewW > baseW) {
-        viewW = baseW;
-        viewH = static_cast<int>((static_cast<int64_t>(viewW) * dstRect->h) /
-                                 dstRect->w);
-    }
-    if (viewH > baseH) {
-        viewH = baseH;
-        viewW = static_cast<int>((static_cast<int64_t>(viewH) * dstRect->w) /
-                                 dstRect->h);
-    }
-
-    viewX = requestX + (requestW - viewW) / 2;
-    viewY = requestY + (requestH - viewH) / 2;
-    viewX = clampM86CropCoordinate(viewX, baseX, baseX + baseW - viewW);
-    viewY = clampM86CropCoordinate(viewY, baseY, baseY + baseH - viewH);
-
-    mappedX = static_cast<int>((static_cast<int64_t>(viewX - baseX) *
-                                srcRect->fullW) / baseW);
-    mappedY = static_cast<int>((static_cast<int64_t>(viewY - baseY) *
-                                srcRect->fullH) / baseH);
-    mappedW = static_cast<int>((static_cast<int64_t>(viewW) *
-                                srcRect->fullW) / baseW);
-    mappedH = static_cast<int>((static_cast<int64_t>(viewH) *
-                                srcRect->fullH) / baseH);
-
-    mappedX = ALIGN_DOWN(mappedX, 2);
-    mappedY = ALIGN_DOWN(mappedY, 2);
-    mappedW = ALIGN_DOWN(mappedW, 2);
-    mappedH = ALIGN_DOWN(mappedH, 2);
-    centerX = mappedX + mappedW / 2;
-    centerY = mappedY + mappedH / 2;
-
-    /* GSC, unlike inline SCP, supports the advertised eight-times digital
-     * zoom.  Clamp rounding at the exact limit so no request exceeds it. */
-    minCropW = ALIGN_UP((dstRect->w + SCALER_MAX_SCALE_UP_RATIO - 1) /
-                        SCALER_MAX_SCALE_UP_RATIO, 2);
-    minCropH = ALIGN_UP((dstRect->h + SCALER_MAX_SCALE_UP_RATIO - 1) /
-                        SCALER_MAX_SCALE_UP_RATIO, 2);
-    mappedW = mappedW > minCropW ? mappedW : minCropW;
-    mappedH = mappedH > minCropH ? mappedH : minCropH;
-    mappedW = mappedW < srcRect->fullW ? mappedW : srcRect->fullW;
-    mappedH = mappedH < srcRect->fullH ? mappedH : srcRect->fullH;
-    mappedX = ALIGN_DOWN(centerX - mappedW / 2, 2);
-    mappedY = ALIGN_DOWN(centerY - mappedH / 2, 2);
-    mappedX = clampM86CropCoordinate(mappedX, 0, srcRect->fullW - mappedW);
-    mappedY = clampM86CropCoordinate(mappedY, 0, srcRect->fullH - mappedH);
-
-    srcRect->x = mappedX;
-    srcRect->y = mappedY;
-    srcRect->w = mappedW;
-    srcRect->h = mappedH;
-
-    if (controlShot != NULL || frame->getFrameCount() <= 3 ||
-            (frame->getFrameCount() % 30) == 0) {
-        const int zoomPermille = mappedW > 0
-                ? srcRect->fullW * 1000 / mappedW : 1000;
-        ALOGI("M86_NATIVE3_ZOOM stage=%s frame=%u request=(%d,%d %dx%d) "
-              "active=%dx%d SCP=%dx%d GSC-crop=(%d,%d %dx%d) "
-              "dst=%dx%d ratio=%d/1000",
-              stage != NULL ? stage : "unknown", frame->getFrameCount(),
-              requestX, requestY, requestW, requestH,
-              activeW, activeH, srcRect->fullW, srcRect->fullH,
-              srcRect->x, srcRect->y, srcRect->w, srcRect->h,
-              dstRect->w, dstRect->h, zoomPermille);
-    }
-
-    return NO_ERROR;
-}
-#endif
 
 status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, int pipeIdSrc, int halStreamId, int pipeExtScalerId)
 {
@@ -7714,14 +6674,8 @@ status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, in
         return NO_ERROR;
     }
 
-    srcBuffer.index = -1;
-    dstBuffer.index = -1;
     request = m_requestMgr->getServiceRequest(frame->getFrameCount());
-    if (request == NULL)
-        return NAME_NOT_FOUND;
     factory = request->getFrameFactory(halStreamId);
-    if (factory == NULL)
-        return INVALID_OPERATION;
     ret = frame->getDstBuffer(pipeIdSrc, &srcBuffer, factory->getNodeType(PIPE_SCP));
     if (ret < 0) {
         CLOGE2("getDstBuffer fail, pipeId(%d), ret(%d)", pipeIdSrc, ret);
@@ -7741,14 +6695,10 @@ status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, in
     }
 
     meta = (struct camera2_stream*)srcBuffer.addr[srcBuffer.planeCount-1];
-    if (meta == NULL)
-        return INVALID_OPERATION;
     output = meta->output_crop_region;
 
     stream->getBufferManager(&bufferMgr);
     CLOGV2("bufferMgr(%p)", bufferMgr);
-    if (bufferMgr == NULL)
-        return INVALID_OPERATION;
 
     ret = bufferMgr->getBuffer(&bufIndex, EXYNOS_CAMERA_BUFFER_POSITION_IN_HAL, &dstBuffer);
     if (ret < 0) {
@@ -7771,45 +6721,24 @@ status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, in
     stream->getFormat(&actualFormat);
     dstRect.colorFormat = HAL_PIXEL_FORMAT_2_V4L2_PIX(actualFormat);
 
-#ifdef M86_NATIVE_HAL3
-    ret = applyM86RequestCropToGsc(
-            frame, m_parameters, &srcRect, &dstRect, NULL, "preview");
-#else
     ret = getCropRectAlign(srcRect.w, srcRect.h,
                            dstRect.w, dstRect.h,
                            &srcRect.x, &srcRect.y,
                            &srcRect.w, &srcRect.h,
                            2, 2,
                            0, 1);
-#endif
-    if (ret != NO_ERROR) {
-        CLOGE2("getCropRectAlign fail, frameCount(%d), ret(%d)",
-               frame->getFrameCount(), ret);
-        m_putBuffers(bufferMgr, dstBuffer.index);
-        return ret;
-    }
 
     newFrame = factory->createNewFrameOnlyOnePipe(pipeExtScalerId, frame->getFrameCount());
-    if (newFrame == NULL) {
-        m_putBuffers(bufferMgr, dstBuffer.index);
-        return NO_MEMORY;
-    }
 
     ret = newFrame->setSrcRect(pipeExtScalerId, srcRect);
     if (ret != NO_ERROR) {
         CLOGE2("setSrcRect fail, frameCount(%d), ret(%d)", frame->getFrameCount(), ret);
-        m_putBuffers(bufferMgr, dstBuffer.index);
-        newFrame->decRef();
-        m_frameMgr->deleteFrame(newFrame);
         return ret;
     }
 
     ret = newFrame->setDstRect(pipeExtScalerId, dstRect);
     if (ret != NO_ERROR) {
         CLOGE2("setDstRect fail, frameCount(%d), ret(%d)", frame->getFrameCount(), ret);
-        m_putBuffers(bufferMgr, dstBuffer.index);
-        newFrame->decRef();
-        m_frameMgr->deleteFrame(newFrame);
         return ret;
     }
 
@@ -7825,10 +6754,6 @@ status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, in
     ret = m_setupEntity(pipeExtScalerId, newFrame, &srcBuffer, &dstBuffer);
     if (ret < 0) {
         CLOGE2("setupEntity fail, pipeExtScalerId(%d), ret(%d)", pipeExtScalerId, ret);
-        m_putBuffers(bufferMgr, dstBuffer.index);
-        newFrame->decRef();
-        m_frameMgr->deleteFrame(newFrame);
-        return ret;
     }
 
     dupBufferInfo.streamID = halStreamId;
@@ -7839,12 +6764,6 @@ status_t ExynosCamera3::m_doDestCSC(bool enableCSC, ExynosCameraFrame *frame, in
 
     factory->setOutputFrameQToPipe(m_duplicateBufferDoneQ, pipeExtScalerId);
     factory->pushFrameToPipe(&newFrame, pipeExtScalerId);
-
-#ifdef M86_NATIVE_HAL3
-    ALOGI("M86_NATIVE3_BUFFER generation=%u halFrame=%u SCP=%d GSC=%d service=%d acquire=%d",
-          m_m86Generation, frame->getFrameCount(), srcBuffer.index,
-          pipeExtScalerId, dstBuffer.index, dstBuffer.acquireFence);
-#endif
 
     return ret;
 }
@@ -7865,10 +6784,8 @@ status_t ExynosCamera3::m_releaseBuffers(void)
         ret = m_putBuffers(m_internalScpBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_yuvCaptureBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_yuvCaptureBufferMgr, bufIndex);
-#ifndef M86_NATIVE_HAL3_NO_VRA
     for (int bufIndex = 0; bufIndex < m_vraBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_vraBufferMgr, bufIndex);
-#endif
     for (int bufIndex = 0; bufIndex < m_gscBufferMgr->getAllocatedBufferCount(); bufIndex++)
         ret = m_putBuffers(m_gscBufferMgr, bufIndex);
     for (int bufIndex = 0; bufIndex < m_ispBufferMgr->getAllocatedBufferCount(); bufIndex++)
@@ -7946,12 +6863,7 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
 
         switch (streamId % HAL_STREAM_ID_MAX) {
             case HAL_STREAM_ID_ZSL_INPUT:
-                ret = m_registerBuffers(m_bayerBufferMgr, requestKey, buffer);
-                if (ret != NO_ERROR) {
-                    ALOGE("ERR(%s[%d]):request(%d) failed to register input buffer, ret(%d)",
-                            __FUNCTION__, __LINE__, requestKey, ret);
-                    return ret;
-                }
+                m_registerBuffers(m_bayerBufferMgr, requestKey, buffer);
                 ALOGV("DEBUG(%s[%d]):request(%d) inputBuffer(%p) buffer-StreamType(HAL_STREAM_ID_RAW) size(%u x %u) ",
                         __FUNCTION__, __LINE__,
                         request->frame_number, buffer,
@@ -7985,7 +6897,7 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
 
         switch (streamId % HAL_STREAM_ID_MAX) {
             case HAL_STREAM_ID_RAW:
-                ret = m_registerBuffers(m_bayerBufferMgr, requestKey, buffer);
+                m_registerBuffers(m_bayerBufferMgr, requestKey, buffer);
                 ALOGV("DEBUG(%s[%d]):request(%d) outputBuffer(%p) buffer-StreamType(HAL_STREAM_ID_RAW) size(%u x %u) ",
                         __FUNCTION__, __LINE__,
                         request->frame_number, buffer,
@@ -8001,7 +6913,7 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
                         bufferList[index].stream->height);
                 break;
             case HAL_STREAM_ID_PREVIEW:
-                ret = m_registerBuffers(bufferMgr, requestKey, buffer);
+                m_registerBuffers(bufferMgr, requestKey, buffer);
                 ALOGV("DEBUG(%s[%d]):request(%d) outputBuffer(%p) buffer-StreamType(HAL_STREAM_ID_PREVIEW) size(%u x %u) ",
                         __FUNCTION__, __LINE__,
                         request->frame_number, buffer,
@@ -8009,7 +6921,7 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
                         bufferList[index].stream->height);
                 break;
             case HAL_STREAM_ID_VIDEO:
-                ret = m_registerBuffers(bufferMgr, requestKey, buffer);
+                m_registerBuffers(bufferMgr, requestKey, buffer);
                 ALOGV("DEBUG(%s[%d]):request(%d) outputBuffer(%p) buffer-StreamType(HAL_STREAM_ID_VIDEO) size(%u x %u) ",
                         __FUNCTION__, __LINE__,
                         request->frame_number, buffer,
@@ -8017,7 +6929,7 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
                         bufferList[index].stream->height);
                 break;
             case HAL_STREAM_ID_JPEG:
-                ret = m_registerBuffers(bufferMgr, requestKey, buffer);
+                m_registerBuffers(bufferMgr, requestKey, buffer);
                 ALOGD("DEBUG(%s[%d]):request(%d) outputBuffer(%p) buffer-StreamType(HAL_STREAM_ID_JPEG) size(%u x %u) ",
                         __FUNCTION__, __LINE__,
                         request->frame_number, buffer,
@@ -8025,7 +6937,7 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
                         bufferList[index].stream->height);
                 break;
             case HAL_STREAM_ID_CALLBACK:
-                ret = m_registerBuffers(bufferMgr, requestKey, buffer);
+                m_registerBuffers(bufferMgr, requestKey, buffer);
                 ALOGV("DEBUG(%s[%d]):request(%d) outputBuffer(%p) buffer-StreamType(HAL_STREAM_ID_CALLBACK) size(%u x %u) ",
                         __FUNCTION__, __LINE__,
                         request->frame_number, buffer,
@@ -8040,14 +6952,6 @@ status_t ExynosCamera3::m_registerStreamBuffers(camera3_capture_request *request
                         bufferList[index].stream->height);
                 break;
         }
-
-#ifdef M86_NATIVE_HAL3
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_BUFFER request=%u stream=%d register failed ret=%d",
-                  requestKey, streamId, ret);
-            return ret;
-        }
-#endif
     }
 
     return ret;
@@ -8273,32 +7177,6 @@ status_t ExynosCamera3::m_setBuffers(void)
     /* For preview stream */
     /* FLITE -> need bayer buffer for non zsl capture. */
 
-#ifdef M86_NATIVE_HAL3
-    if (m_parameters->isReprocessing() &&
-        ExynosCamera3HwCapsM86::dirtyBayerReprocessing) {
-        memset(bytesPerLine, 0, sizeof(bytesPerLine));
-        memset(planeSize, 0, sizeof(planeSize));
-        bytesPerLine[0] =
-                ExynosCamera3HwCapsM86::fliteBytesPerLine(hwSensorW);
-        planeSize[0] = bytesPerLine[0] * hwSensorH;
-        planeCount = 2;
-        bufferCount = ExynosCamera3HwCapsM86::dirtyBayerBufferCount;
-        type = EXYNOS_CAMERA_BUFFER_ION_CACHED_TYPE;
-        ret = m_allocBuffers(m_fliteBufferMgr, planeCount, planeSize,
-                             bytesPerLine, bufferCount, bufferCount,
-                             type, true, false);
-        if (ret != NO_ERROR) {
-            ALOGE("M86_NATIVE3_CAPTURE dirty Bayer allocation failed "
-                  "size=%dx%d stride=%u count=%d ret=%d",
-                  hwSensorW, hwSensorH, bytesPerLine[0], bufferCount, ret);
-            return ret;
-        }
-        ALOGI("M86_NATIVE3_CAPTURE dirty Bayer buffers size=%dx%d "
-              "stride=%u count=%d",
-              hwSensorW, hwSensorH, bytesPerLine[0], bufferCount);
-    }
-#endif
-
     if (m_parameters->isFlite3aaOtf() == false) {
 #if !defined(ENABLE_FULL_FRAME)
 #ifdef CAMERA_PACKED_BAYER_ENABLE
@@ -8357,7 +7235,6 @@ status_t ExynosCamera3::m_setBuffers(void)
     }
 
     /* SCC */
-#ifndef M86_NATIVE_HAL3
     /* planeSize[0] = ALIGN_UP(hwPictureW, GSCALER_IMG_ALIGN) * ALIGN_UP(hwPictureH, GSCALER_IMG_ALIGN) * 2; */
     planeSize[0] = sensorMaxW * sensorMaxH * 2;
     planeCount  = 2;
@@ -8369,14 +7246,8 @@ status_t ExynosCamera3::m_setBuffers(void)
         CLOGE2("m_yuvCaptureBufferMgr m_allocBuffers(bufferCount=%d) fail", bufferCount);
         return ret;
     }
-#else
-    /* Capture YUYV is allocated on demand after a BLOB stream has selected
-     * the sensor/picture geometry. */
-    ALOGI("M86_NATIVE3_BUFFER defer YUV capture buffers until BLOB configure");
-#endif
 
     /* VRA buffers */
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_parameters->isMcscVraOtf() == false) {
         int vraWidth = 0, vraHeight = 0;
         m_parameters->getHwVraInputSize(&vraWidth, &vraHeight);
@@ -8395,7 +7266,6 @@ status_t ExynosCamera3::m_setBuffers(void)
             return ret;
         }
     }
-#endif
 
     ret = m_setInternalScpBuffer();
     if (ret < 0) {
@@ -8446,20 +7316,11 @@ bool ExynosCamera3::m_setBuffersThreadFunc(void)
     int ret;
 
     ret = m_setBuffers();
-#ifdef M86_NATIVE_HAL3
-    m_m86SetBuffersResult = ret;
-#endif
     if (ret < 0) {
         CLOGE2("m_setBuffers failed");
-#ifdef M86_NATIVE_HAL3
-        ALOGE("M86_NATIVE3_BUFFER worker failed ret=%d", ret);
-#endif
+        // TODO: Need release buffers and error exit
         return false;
     }
-
-#ifdef M86_NATIVE_HAL3
-    ALOGI("M86_NATIVE3_BUFFER worker complete ret=%d", ret);
-#endif
 
     return false;
 }
@@ -8542,173 +7403,13 @@ bool ExynosCamera3::m_needNotify(ExynosCameraRequest *request)
     return notifyFlag;
 }
 
-#ifdef M86_NATIVE_HAL3
-status_t ExynosCamera3::m_completeRequestWithErrorM86(uint32_t frameCount)
-{
-    return m_completeRequestWithErrorM86(frameCount, false);
-}
-
-status_t ExynosCamera3::m_completeRequestWithErrorM86(
-        uint32_t frameCount, bool drainServiceBuffers)
-{
-    ExynosCameraRequest *request = m_requestMgr->getServiceRequest(frameCount);
-    if (request == NULL)
-        return NAME_NOT_FOUND;
-
-    const uint32_t serviceFrame = request->getKey();
-    const uint32_t outputCount = request->getNumOfOutputBuffer();
-    uint32_t completeBufferCount = 0;
-    uint32_t pendingOutputCount = 0;
-    /* ExynosCamera3Request owns this descriptor array.  Never consult the
-     * framework's process_capture_request() storage from the flush path. */
-    const camera3_stream_buffer_t *outputBuffers = request->getOutputBuffers();
-    status_t ret = NO_ERROR;
-
-    m_requestMgr->callbackSequencerLock();
-
-    completeBufferCount = request->getCompleteBufferCount();
-    if (outputBuffers != NULL) {
-        for (uint32_t i = 0; i < outputCount; ++i) {
-            if (request->isOutputBufferReturned(i) == false)
-                pendingOutputCount++;
-        }
-    }
-
-    if (request->getCallbackDone(EXYNOS_REQUEST_RESULT::CALLBACK_NOTIFY_ONLY) == false) {
-        camera3_notify_msg_t notify;
-        memset(&notify, 0, sizeof(notify));
-        notify.type = CAMERA3_MSG_ERROR;
-        notify.message.error.frame_number = serviceFrame;
-        notify.message.error.error_stream = NULL;
-        notify.message.error.error_code = CAMERA3_MSG_ERROR_REQUEST;
-
-        ResultRequest notifyResult = m_requestMgr->createResultRequest(
-                frameCount, EXYNOS_REQUEST_RESULT::CALLBACK_NOTIFY_ONLY,
-                NULL, &notify);
-        if (notifyResult != NULL)
-            ret = m_requestMgr->callbackRequest(notifyResult);
-    }
-
-    /* An error notify can itself complete and release a request whose buffers
-     * were already returned.  Only touch request-owned state after that
-     * callback when the pre-callback snapshot proves buffers are pending. */
-    if (pendingOutputCount > 0 && outputBuffers != NULL) {
-        for (uint32_t i = 0; i < outputCount; ++i) {
-            if (request->isOutputBufferReturned(i) == true)
-                continue;
-
-            camera3_stream_buffer_t streamBuffer = outputBuffers[i];
-            streamBuffer.status = CAMERA3_BUFFER_STATUS_ERROR;
-            streamBuffer.acquire_fence = -1;
-            streamBuffer.release_fence = -1;
-
-            if (drainServiceBuffers == true && streamBuffer.stream != NULL) {
-                ExynosCameraStream *stream = static_cast<ExynosCameraStream *>(
-                        streamBuffer.stream->priv);
-                ExynosCameraBufferManager *bufferMgr = NULL;
-                ExynosCameraBuffer serviceBuffer;
-                int requestIndex = -1;
-
-                if (stream != NULL)
-                    stream->getBufferManager(&bufferMgr);
-
-                /* Match the 88xx forced-result path: acquire the registered
-                 * service slot before returning it.  This removes its queued
-                 * fence and unlocks the gralloc handle.  Since M86 returns an
-                 * error buffer, an unconsumed acquire fence becomes the
-                 * release fence required by the Camera3 contract. */
-                if (bufferMgr != NULL &&
-                    bufferMgr->getBuffer(
-                            &requestIndex,
-                            EXYNOS_CAMERA_BUFFER_POSITION_IN_HAL,
-                            &serviceBuffer) == NO_ERROR) {
-                    streamBuffer.release_fence = serviceBuffer.acquireFence;
-                } else {
-                    ALOGW("M86_NATIVE3_RESULT generation=%u frame=%u "
-                          "halFrame=%u failed to drain service buffer %u",
-                          m_m86Generation, serviceFrame, frameCount, i);
-                }
-            }
-
-            ResultRequest bufferResult = m_requestMgr->createResultRequest(
-                    frameCount, EXYNOS_REQUEST_RESULT::CALLBACK_BUFFER_ONLY,
-                    NULL, NULL);
-            if (bufferResult == NULL) {
-                ret = INVALID_OPERATION;
-                break;
-            }
-            bufferResult->pushStreamBuffer(&streamBuffer);
-            if (request->markOutputBufferReturned(streamBuffer.stream))
-                request->increaseCompleteBufferCount();
-            /* callbackRequest() releases the service request as soon as the
-             * final error buffer completes it.  Cache every value needed by
-             * the completion log before handing ownership to RequestManager. */
-            completeBufferCount = request->getCompleteBufferCount();
-            ret = m_requestMgr->callbackRequest(bufferResult);
-        }
-    }
-
-    m_requestMgr->callbackSequencerUnlock();
-    ALOGI("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u status=error buffers=%u/%u ret=%d",
-          m_m86Generation, serviceFrame, frameCount,
-          completeBufferCount, outputCount, ret);
-    return ret;
-}
-
-status_t ExynosCamera3::m_completePendingRequestsWithErrorM86(void)
-{
-    status_t ret = NO_ERROR;
-
-    /* Requests still in the service queue do not have an internal frame
-     * number yet.  Move them to the running map and assign one so the normal
-     * ordered callback sequencer can return ERROR_REQUEST plus buffers. */
-    while (m_requestMgr->getServiceRequestCount() > 0) {
-        ExynosCameraRequest *request = NULL;
-        status_t popRet = m_popRequest(&request);
-        if (popRet != NO_ERROR || request == NULL) {
-            ret = popRet;
-            break;
-        }
-
-        const uint32_t frameCount = m_internalFrameCount++;
-        status_t mapRet = m_requestMgr->setFrameCount(frameCount, request->getKey());
-        if (mapRet != NO_ERROR) {
-            ret = mapRet;
-            break;
-        }
-    }
-
-    List<uint32_t> frameCounts;
-    status_t listRet = m_requestMgr->getRunningRequestFrameCounts(&frameCounts);
-    if (listRet != NO_ERROR)
-        return listRet;
-
-    List<uint32_t>::iterator iter = frameCounts.begin();
-    while (iter != frameCounts.end()) {
-        const uint32_t frameCount = *iter++;
-        status_t completeRet = m_completeRequestWithErrorM86(frameCount);
-        if (completeRet != NO_ERROR && completeRet != NAME_NOT_FOUND)
-            ret = completeRet;
-    }
-
-    return ret;
-}
-#endif
-
 
 status_t ExynosCamera3::m_pushResult(uint32_t frameCount, struct camera2_shot_ext *src_ext)
 {
-    /* 88xx/8895 serialize result-shot updates.  Without this lock the GSC
-     * result thread can observe a half-updated request and reject a valid
-     * buffer with timestamp zero. */
-    Mutex::Autolock lock(m_updateMetaLock);
-
     status_t ret = OK;
     ExynosCameraRequest *request = NULL;
     struct camera2_shot_ext dst_ext;
     uint8_t currentPipelineDepth = 0;
-    uint64_t currentSensorTimestamp = 0;
-    uint64_t currentTimestampBoot = 0;
 
     request = m_requestMgr->getServiceRequest(frameCount);
     if (request == NULL) {
@@ -8723,54 +7424,16 @@ status_t ExynosCamera3::m_pushResult(uint32_t frameCount, struct camera2_shot_ex
     }
 
     if (dst_ext.shot.dm.request.frameCount > src_ext->shot.dm.request.frameCount) {
-        /* 8895 removes this guard because partial results may arrive twice.
-         * Keep the guard for the older 7420 metadata path, but never let it
-         * discard the first valid sensor timestamp.  Promote only timestamp
-         * fields so newer AE/AF/AWB metadata cannot be overwritten. */
-        if (dst_ext.shot.dm.sensor.timeStamp == 0 &&
-            src_ext->shot.dm.sensor.timeStamp != 0) {
-            dst_ext.shot.dm.sensor.timeStamp = src_ext->shot.dm.sensor.timeStamp;
-            dst_ext.shot.udm.sensor.timeStampBoot =
-                    src_ext->shot.udm.sensor.timeStampBoot != 0
-                    ? src_ext->shot.udm.sensor.timeStampBoot
-                    : src_ext->shot.dm.sensor.timeStamp;
-
-            ret = request->setResultShot(&dst_ext);
-            if (ret < 0) {
-                CLOGE2("setResultShot timestamp promotion failed");
-                return INVALID_OPERATION;
-            }
-
-            ret = m_metadataConverter->updateDynamicMeta(request);
-            ALOGI("M86_NATIVE3_RESULT generation=%u frame=%u halFrame=%u "
-                  "promote partial timestamp=%llu srcMetaFrame=%u dstMetaFrame=%u",
-                  m_m86Generation, request->getKey(), frameCount,
-                  dst_ext.shot.dm.sensor.timeStamp,
-                  src_ext->shot.dm.request.frameCount,
-                  dst_ext.shot.dm.request.frameCount);
-        } else {
-            CLOGI("INFO(%s[%d]):Skip to update result. frameCount %d requestKey %d shot.request.frameCount %d",
-                    __FUNCTION__, __LINE__,
-                    frameCount, request->getKey(), dst_ext.shot.dm.request.frameCount);
-        }
+        CLOGI("INFO(%s[%d]):Skip to update result. frameCount %d requestKey %d shot.request.frameCount %d",
+                __FUNCTION__, __LINE__,
+                frameCount, request->getKey(), dst_ext.shot.dm.request.frameCount);
         return ret;
     }
 
     currentPipelineDepth = dst_ext.shot.dm.request.pipelineDepth;
-    currentSensorTimestamp = dst_ext.shot.dm.sensor.timeStamp;
-    currentTimestampBoot = dst_ext.shot.udm.sensor.timeStampBoot;
     memcpy(&dst_ext.shot.dm, &src_ext->shot.dm, sizeof(struct camera2_dm));
     memcpy(&dst_ext.shot.udm, &src_ext->shot.udm, sizeof(struct camera2_udm));
     dst_ext.shot.dm.request.pipelineDepth = currentPipelineDepth;
-
-    /* A later partial result is allowed to omit sensor timing.  Do not let
-     * that partial overwrite timing already delivered by the 3AA result. */
-    if (dst_ext.shot.dm.sensor.timeStamp == 0 &&
-        currentSensorTimestamp != 0) {
-        dst_ext.shot.dm.sensor.timeStamp = currentSensorTimestamp;
-        dst_ext.shot.udm.sensor.timeStampBoot = currentTimestampBoot != 0
-                ? currentTimestampBoot : currentSensorTimestamp;
-    }
 
     ret = request->setResultShot(&dst_ext);
     if (ret < 0) {
@@ -8864,8 +7527,7 @@ status_t ExynosCamera3::m_pushJpegResult(ExynosCameraFrame *frame, int size, Exy
     resultRequest->pushStreamBuffer(&streamBuffer);
 
     m_requestMgr->callbackSequencerLock();
-    if (request->markOutputBufferReturned(streamBuffer.stream))
-        request->increaseCompleteBufferCount();
+    request->increaseCompleteBufferCount();
     m_requestMgr->callbackRequest(resultRequest);
     m_requestMgr->callbackSequencerUnlock();
 
@@ -8918,47 +7580,6 @@ status_t ExynosCamera3::m_setReprocessingBuffer(void)
     bool needMmap = false;
     exynos_camera_buffer_type_t type = EXYNOS_CAMERA_BUFFER_ION_NONCACHED_TYPE;
     buffer_manager_allocation_mode_t allocMode = BUFFER_MANAGER_ALLOCATION_ONDEMAND;
-
-#ifdef M86_NATIVE_HAL3
-    ExynosRect captureYuvSize = {0, };
-    ret = m_parameters->getPictureBdsSize(&captureYuvSize);
-    if (ret != NO_ERROR || captureYuvSize.w <= 0 || captureYuvSize.h <= 0) {
-        ALOGE("M86_NATIVE3_CAPTURE invalid I1C allocation size "
-              "ret=%d size=%dx%d", ret,
-              captureYuvSize.w, captureYuvSize.h);
-        return BAD_VALUE;
-    }
-    hwPictureW = captureYuvSize.w;
-    hwPictureH = captureYuvSize.h;
-    pictureFormat = m_parameters->getHwPictureFormat();
-    /* Keep this consistent with the fimc-is2 I1C S_FMT contract.  The
-     * driver treats a non-zero YUYV bytesperline as a pixel stride and
-     * multiplies it by two while calculating the required DMABUF size. */
-    bytesPerLine[0] = 0;
-    planeSize[0] = ALIGN_UP(hwPictureW, GSCALER_IMG_ALIGN) *
-            ALIGN_UP(hwPictureH, GSCALER_IMG_ALIGN) * 2;
-    planeCount = 2;
-    minBufferCount = 1;
-    maxBufferCount = ExynosCamera3HwCapsM86::pictureBufferCount;
-    type = EXYNOS_CAMERA_BUFFER_ION_CACHED_TYPE;
-    allocMode = BUFFER_MANAGER_ALLOCATION_ONDEMAND;
-
-    ret = m_allocBuffers(m_yuvCaptureBufferMgr,
-                         planeCount, planeSize, bytesPerLine,
-                         minBufferCount, maxBufferCount,
-                         type, allocMode, true, false);
-    if (ret != NO_ERROR) {
-        ALOGE("M86_NATIVE3_CAPTURE I1C YUV allocation failed "
-              "size=%dx%d fmt=0x%x count=%d ret=%d",
-              hwPictureW, hwPictureH, pictureFormat,
-              maxBufferCount, ret);
-        return ret;
-    }
-    ALOGI("M86_NATIVE3_CAPTURE I1C YUV buffers size=%dx%d fmt=0x%x "
-          "count=1..%d",
-          hwPictureW, hwPictureH, pictureFormat, maxBufferCount);
-    return NO_ERROR;
-#endif
 
     m_parameters->getMaxPictureSize(&pictureMaxW, &pictureMaxH);
     CLOGI2("HW Picture MAX width x height = %dx%d", pictureMaxW, pictureMaxH);
@@ -9091,22 +7712,11 @@ bool ExynosCamera3::m_reprocessingFrameFactoryStartThreadFunc(void)
         return false;
     }
 
-#ifdef M86_NATIVE_HAL3
-    if (m_m86ReprocessingPipesInitialized == false) {
-        ret = factory->initPipes();
-        if (ret < 0) {
-            CLOGE2("Failed to initPipes. ret %d", ret);
-            return false;
-        }
-        m_m86ReprocessingPipesInitialized = true;
-    }
-#else
     ret = factory->initPipes();
     if (ret < 0) {
         CLOGE2("Failed to initPipes. ret %d", ret);
         return false;
     }
-#endif
 
     ret = m_startReprocessingFrameFactory(factory);
     if (ret < 0) {
@@ -9225,16 +7835,10 @@ status_t ExynosCamera3::m_setPictureBuffer(void)
     exynos_camera_buffer_type_t type = EXYNOS_CAMERA_BUFFER_ION_NONCACHED_TYPE;
     buffer_manager_allocation_mode_t allocMode = BUFFER_MANAGER_ALLOCATION_ONDEMAND;
 
-#ifdef M86_NATIVE_HAL3
-    /* This manager is the GSC destination/JPEG input, not the I1C source. */
-    m_parameters->getPictureSize(&pictureW, &pictureH);
-#else
     m_parameters->getMaxPictureSize(&pictureW, &pictureH);
-#endif
     pictureFormat = m_parameters->getPictureFormat();
     if ((m_parameters->needGSCForCapture(getCameraId()) == true)) {
         planeSize[0] = pictureW * pictureH * 2;
-        bytesPerLine[0] = pictureW * 2;
         planeCount = 1;
         minBufferCount = 1;
         maxBufferCount = m_exynosconfig->current->bufInfo.num_picture_buffers;

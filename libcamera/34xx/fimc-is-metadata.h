@@ -26,43 +26,7 @@
 /*2012.07.27 Version 0.5 Modified HSB control and DM */
 /*2012.08.28 Version 0.6 Added AA_SCENE_MODE_NIGHT_CAPTURE */
 
-#if defined(M86_NATIVE_HAL3)
-/*
- * The m86 kernel uses the Exynos7420 fimc-is2 shot ABI.  The generic 34xx
- * HAL3.3 layout is larger and moves most of camera2_shot, while the legacy
- * 34xx fallback is smaller than the kernel contract.  Select the 74xx
- * userspace definition explicitly instead of relying on include order or on
- * SUPPORT_HAL3_3_METADATA.
- */
-#include "../74xx/fimc-is-metadata.h"
-
-#if defined(__cplusplus)
-#include <stddef.h>
-
-static_assert(CAPTURE_NODE_MAX == 4,
-        "m86 fimc-is2 expects four capture nodes");
-static_assert(sizeof(struct camera2_shot_ext) == 30600,
-        "m86 camera2_shot_ext ABI mismatch");
-static_assert(offsetof(struct camera2_shot_ext, shot) == 376,
-        "m86 camera2_shot offset mismatch");
-static_assert(sizeof(struct camera2_shot) == 30224,
-        "m86 camera2_shot ABI mismatch");
-static_assert(offsetof(struct camera2_shot, ctl) == 0,
-        "m86 camera2_ctl offset mismatch");
-static_assert(offsetof(struct camera2_shot, dm) == 9848,
-        "m86 camera2_dm offset mismatch");
-static_assert(offsetof(struct camera2_shot, uctl) == 16184,
-        "m86 camera2_uctl offset mismatch");
-static_assert(offsetof(struct camera2_shot, udm) == 17496,
-        "m86 camera2_udm offset mismatch");
-static_assert(offsetof(struct camera2_shot, magicNumber) == 30216,
-        "m86 shot magic relative offset mismatch");
-static_assert(offsetof(struct camera2_shot_ext, shot) +
-              offsetof(struct camera2_shot, magicNumber) == 30592,
-        "m86 shot magic absolute offset mismatch");
-#endif
-
-#elif defined(SUPPORT_HAL3_3_METADATA)
+#if defined(SUPPORT_HAL3_3_METADATA)
 #include "fimc-is-metadata_for_hal3.3.h"
 #else
 
@@ -2000,4 +1964,4 @@ typedef struct camera2_flash_uctl camera2_flash_uctl_t;
 typedef struct camera2_shot camera2_shot_t;
 
 #endif
-#endif /* metadata ABI selection */
+#endif //#if !defined(SUPPORT_HAL3_3_METADATA)

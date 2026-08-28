@@ -69,13 +69,11 @@ status_t ExynosCamera3FrameFactoryPreview::create(bool active)
     m_pipes[INDEX(PIPE_SCP)]->setPipeName("PIPE_SCP");
 */
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_flagMcscVraOTF == false) {
         m_pipes[INDEX(PIPE_VRA)] = (ExynosCameraPipe*)new ExynosCameraPipeVRA(m_cameraId, m_parameters, false, m_nodeNums[INDEX(PIPE_VRA)]);
         m_pipes[INDEX(PIPE_VRA)]->setPipeId(PIPE_VRA);
         m_pipes[INDEX(PIPE_VRA)]->setPipeName("PIPE_VRA");
     }
-#endif
 
     m_pipes[INDEX(PIPE_GSC)] = (ExynosCameraPipe*)new ExynosCameraPipeGSC(m_cameraId, (ExynosCameraParameters *)m_parameters, true, m_nodeNums[INDEX(PIPE_GSC)]);
     m_pipes[INDEX(PIPE_GSC)]->setPipeId(PIPE_GSC);
@@ -237,7 +235,6 @@ status_t ExynosCamera3FrameFactoryPreview::create(bool active)
     CLOGD2("Pipe(%d) created", INDEX(PIPE_SCP));
 #endif
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     /* VRA pipe initialize */
     if (m_flagMcscVraOTF == false) {
         /* EOS */
@@ -259,7 +256,6 @@ status_t ExynosCamera3FrameFactoryPreview::create(bool active)
         }
         CLOGD2("Pipe(%d) created", INDEX(PIPE_VRA));
     }
-#endif
 
     /* GSC_PREVIEW pipe initialize */
     ret = m_pipes[INDEX(PIPE_GSC)]->create();
@@ -1215,13 +1211,11 @@ ExynosCameraFrame *ExynosCamera3FrameFactoryPreview::createNewFrame(uint32_t fra
     requestEntityCount++;
 #endif
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_flagMcscVraOTF == false) {
         newEntity[INDEX(PIPE_VRA)] = new ExynosCameraFrameEntity(PIPE_VRA, ENTITY_TYPE_INPUT_OUTPUT, ENTITY_BUFFER_FIXED);
         frame->addChildEntity(newEntity[INDEX(PIPE_3AA)], newEntity[INDEX(PIPE_VRA)], /* Parent of VRA @ 34xx */PIPE_MCSC0);
         requestEntityCount++;
     }
-#endif
 
     if (m_supportReprocessing == false) {
         /* set GSC-Picture pipe to linkageList */
@@ -1240,11 +1234,9 @@ ExynosCameraFrame *ExynosCamera3FrameFactoryPreview::createNewFrame(uint32_t fra
     newEntity[INDEX(PIPE_GSC_VIDEO)] = new ExynosCameraFrameEntity(PIPE_GSC_VIDEO, ENTITY_TYPE_INPUT_OUTPUT, ENTITY_BUFFER_FIXED);
     frame->addSiblingEntity(NULL, newEntity[INDEX(PIPE_GSC_VIDEO)]);
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     /* PIPE_VRA's internal pipe entity */
     newEntity[INDEX(PIPE_GSC_VRA)] = new ExynosCameraFrameEntity(PIPE_GSC_VRA, ENTITY_TYPE_INPUT_OUTPUT, ENTITY_BUFFER_FIXED);
     frame->addSiblingEntity(NULL, newEntity[INDEX(PIPE_GSC_VRA)]);
-#endif
 
     if (m_supportReprocessing == false) {
         /* set JPEG pipe to linkageList */
@@ -1357,7 +1349,6 @@ status_t ExynosCamera3FrameFactoryPreview::startPipes(void)
 {
     int ret = 0;
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_flagMcscVraOTF == false) {
         ret = m_pipes[INDEX(PIPE_VRA)]->start();
         if (ret < 0) {
@@ -1366,7 +1357,6 @@ status_t ExynosCamera3FrameFactoryPreview::startPipes(void)
             return INVALID_OPERATION;
         }
     }
-#endif
 
     if (m_parameters->getTpuEnabledMode() == true) {
         ret = m_pipes[INDEX(PIPE_DIS)]->start();
@@ -1441,13 +1431,11 @@ status_t ExynosCamera3FrameFactoryPreview::startInitialThreads(void)
             return ret;
     }
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_parameters->isMcscVraOtf() == false) {
         ret = startThread(PIPE_VRA);
         if (ret < 0)
             return ret;
     }
-#endif
 
     return NO_ERROR;
 }
@@ -1470,11 +1458,9 @@ status_t ExynosCamera3FrameFactoryPreview::setStopFlag(void)
         && m_pipes[INDEX(PIPE_DIS)]->flagStart() == true)
         ret |= m_pipes[INDEX(PIPE_DIS)]->setStopFlag();
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_flagMcscVraOTF == false
         && m_pipes[INDEX(PIPE_VRA)]->flagStart() == true)
         ret |= m_pipes[INDEX(PIPE_VRA)]->setStopFlag();
-#endif
 
     return NO_ERROR;
 }
@@ -1483,7 +1469,6 @@ status_t ExynosCamera3FrameFactoryPreview::stopPipes(void)
 {
     int ret = 0;
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_pipes[INDEX(PIPE_VRA)] != NULL
         && m_pipes[INDEX(PIPE_VRA)]->isThreadRunning() == true) {
         ret = m_pipes[INDEX(PIPE_VRA)]->stopThread();
@@ -1493,7 +1478,6 @@ status_t ExynosCamera3FrameFactoryPreview::stopPipes(void)
             return INVALID_OPERATION;
         }
     }
-#endif
 
     if (m_pipes[INDEX(PIPE_DIS)] != NULL
         && m_pipes[INDEX(PIPE_DIS)]->isThreadRunning() == true) {
@@ -1636,7 +1620,6 @@ status_t ExynosCamera3FrameFactoryPreview::stopPipes(void)
         }
     }
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_flagMcscVraOTF == false) {
         if (m_pipes[INDEX(PIPE_VRA)]->flagStart() == true) {
             /* VRA force done */
@@ -1655,7 +1638,6 @@ status_t ExynosCamera3FrameFactoryPreview::stopPipes(void)
             }
         }
     }
-#endif
 
     ret = stopThreadAndWait(INDEX(PIPE_GSC));
     if (ret < 0) {
@@ -1721,14 +1703,10 @@ status_t ExynosCamera3FrameFactoryPreview::m_setupConfig()
         m_requestISP = 1;
     }
 
-#ifdef M86_NATIVE_HAL3_NO_VRA
-    m_requestVRA = 0;
-#else
     if (m_flagMcscVraOTF == true)
         m_requestVRA = 0;
     else
         m_requestVRA = 1;
-#endif
 
     nodeNums = m_nodeNums[INDEX(PIPE_FLITE)];
     nodeNums[OUTPUT_NODE] = -1;
@@ -1851,11 +1829,7 @@ status_t ExynosCamera3FrameFactoryPreview::m_setDeviceInfo(void)
     m_nodeInfo[pipeId].pipeId[nodeType] = PIPE_ISPP;
 
     // DIS
-#ifdef M86_NATIVE_HAL3
-    if (true) {
-#else
     if (m_parameters->getHWVdisMode()) {
-#endif
         nodeType = getNodeType(PIPE_DIS);
         m_nodeInfo[pipeId].secondaryNodeNum[nodeType] = FIMC_IS_VIDEO_TPU_NUM;
         strncpy(m_nodeInfo[pipeId].secondaryNodeName[nodeType], "DIS_OUTPUT", EXYNOS_CAMERA_NAME_STR_SIZE - 1);
@@ -1882,11 +1856,7 @@ status_t ExynosCamera3FrameFactoryPreview::m_setDeviceInfo(void)
         nodeType = getNodeType(PIPE_SCP);
         m_nodeInfo[pipeId].nodeNum[nodeType] = FIMC_IS_VIDEO_SCP_NUM;
         strncpy(m_nodeInfo[pipeId].nodeName[nodeType], "SCP_PREVIEW", EXYNOS_CAMERA_NAME_STR_SIZE - 1);
-#ifdef M86_NATIVE_HAL3
-        m_sensorIds[pipeId][nodeType] = m_getSensorId(m_nodeInfo[pipeId].secondaryNodeNum[getNodeType(PIPE_DIS)], true, false, m_flagReprocessing);
-#else
         m_sensorIds[pipeId][nodeType] = m_getSensorId(m_nodeInfo[pipeId].secondaryNodeNum[getNodeType(PIPE_ISPP)], true, false, m_flagReprocessing);
-#endif
         m_nodeInfo[pipeId].pipeId[nodeType] = PIPE_SCP;
     }
 
@@ -1899,7 +1869,6 @@ status_t ExynosCamera3FrameFactoryPreview::m_setDeviceInfo(void)
         return INVALID_OPERATION;
     }
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     // VRA
     previousPipeId = pipeId;
     nodeNums = m_nodeNums[INDEX(PIPE_VRA)];
@@ -1910,7 +1879,6 @@ status_t ExynosCamera3FrameFactoryPreview::m_setDeviceInfo(void)
     controlId[OUTPUT_NODE] = m_getSensorId(m_nodeInfo[previousPipeId].nodeNum[getNodeType(PIPE_SCP)], m_flagMcscVraOTF, true, true);
     controlId[CAPTURE_NODE_1] = -1;
     controlId[CAPTURE_NODE_2] = -1;
-#endif
 
     return NO_ERROR;
 }
@@ -2093,11 +2061,7 @@ status_t ExynosCamera3FrameFactoryPreview::m_initPipes(void)
 
     pipeInfo[isppNodeType].perFrameNodeGroupInfo.perframeSupportNodeNum = 0;
     pipeInfo[isppNodeType].perFrameNodeGroupInfo.perFrameLeaderInfo.perFrameNodeType = PERFRAME_NODE_TYPE_NONE;
-#ifdef M86_NATIVE_HAL3
-    if (true) {
-#else
     if (m_parameters->getHWVdisMode()) {
-#endif
         /* DIS */
         enum NODE_TYPE disNodeType = getNodeType(PIPE_DIS);
 
@@ -2154,7 +2118,6 @@ status_t ExynosCamera3FrameFactoryPreview::m_initPipes(void)
         return INVALID_OPERATION;
     }
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     if (m_flagMcscVraOTF == false) {
         for (int i = 0; i < MAX_NODE; i++)
             pipeInfo[i] = nullPipeInfo;
@@ -2184,7 +2147,6 @@ status_t ExynosCamera3FrameFactoryPreview::m_initPipes(void)
             return INVALID_OPERATION;
         }
     }
-#endif
 
     return NO_ERROR;
 }
@@ -2510,11 +2472,9 @@ ExynosCameraFrame *ExynosCamera3FrameFactoryPreview::createNewFrame(void)
     newEntity[INDEX(PIPE_GSC_VIDEO)] = new ExynosCameraFrameEntity(PIPE_GSC_VIDEO, ENTITY_TYPE_INPUT_OUTPUT, ENTITY_BUFFER_FIXED);
     frame->addSiblingEntity(NULL, newEntity[INDEX(PIPE_GSC_VIDEO)]);
 
-#ifndef M86_NATIVE_HAL3_NO_VRA
     /* PIPE_VRA's internal pipe entity */
     newEntity[INDEX(PIPE_GSC_VRA)] = new ExynosCameraFrameEntity(PIPE_GSC_VRA, ENTITY_TYPE_INPUT_OUTPUT, ENTITY_BUFFER_FIXED);
     frame->addSiblingEntity(NULL, newEntity[INDEX(PIPE_GSC_VRA)]);
-#endif
 
     if (m_supportReprocessing == false) {
         /* set JPEG pipe to linkageList */

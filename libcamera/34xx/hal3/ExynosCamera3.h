@@ -224,12 +224,6 @@ private:
     ExynosCameraRequest*    m_popResult(CameraMetadata &request, uint32_t frameCount);
     bool        m_needNotify(ExynosCameraRequest *request);
     void        m_updateCurrentShot(void);
-#ifdef M86_NATIVE_HAL3
-    status_t    m_completeRequestWithErrorM86(uint32_t frameCount);
-    status_t    m_completeRequestWithErrorM86(
-                        uint32_t frameCount, bool drainServiceBuffers);
-    status_t    m_completePendingRequestsWithErrorM86(void);
-#endif
 
     /* helper functions for configuration options */
     uint32_t    m_getBayerPipeId(void);
@@ -319,16 +313,6 @@ private:
 #ifdef USE_FASTEN_AE_STABLE
     bool                            m_flagRunFastAE;
 #endif
-#ifdef M86_NATIVE_HAL3
-    bool                            m_flushInProgress;
-    uint32_t                        m_m86Generation;
-    status_t                        m_m86SetBuffersResult;
-    status_t                        m_m86FrameFactoryCreateResult;
-    status_t                        m_m86FrameFactoryStartResult;
-    bool                            m_m86BuffersReady;
-    bool                            m_m86PipesInitialized;
-    bool                            m_m86ReprocessingPipesInitialized;
-#endif
     bool                            m_flagStartFrameFactory;
     bool                            m_flagStartReprocessingFrameFactory;
     bool                            m_flagBayerRequest;
@@ -342,8 +326,6 @@ private:
     mutable Mutex                   m_processLock;
     List<ExynosCameraFrame *>       m_captureProcessList;
     mutable Mutex                   m_captureProcessLock;
-    /* Serialize partial result-shot updates with result consumers. */
-    mutable Mutex                   m_updateMetaLock;
     frame_queue_t                   *m_pipeFrameDoneQ[MAX_PIPE_NUM];
 
     frame_queue_t                   *m_duplicateBufferDoneQ;
