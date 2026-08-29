@@ -997,7 +997,6 @@ int ExynosCameraStreamAllocator::lock(
             break;
         }
     default:
-        android_ycbcr ycbcr;
         lockbufferTimer.start();
         ret = m_grallocHal->lock_ycbcr(
                 m_grallocHal,
@@ -1025,6 +1024,11 @@ int ExynosCameraStreamAllocator::lock(
     }
 
     priv_handle = private_handle_t::dynamicCast(**bufHandle);
+    if (priv_handle == NULL) {
+        ALOGE("ERR(%s):invalid private gralloc handle", __FUNCTION__);
+        ret = INVALID_OPERATION;
+        goto func_exit;
+    }
 
     switch (planeCount) {
     case 3:
@@ -1032,7 +1036,15 @@ int ExynosCameraStreamAllocator::lock(
         grallocAddr[2] = ycbcr.cr;
     case 2:
         grallocFd[1] = priv_handle->fd1;
-        grallocAddr[1] = ycbcr.cb;
+        switch (priv_handle->format) {
+        case HAL_PIXEL_FORMAT_EXYNOS_YCrCb_420_SP_M:
+        case HAL_PIXEL_FORMAT_EXYNOS_YCrCb_420_SP_M_FULL:
+            grallocAddr[1] = planeCount == 2 ? ycbcr.cr : ycbcr.cb;
+            break;
+        default:
+            grallocAddr[1] = ycbcr.cb;
+            break;
+        }
     case 1:
         grallocFd[0] = priv_handle->fd;
         if (grallocAddr[0] == NULL) {
