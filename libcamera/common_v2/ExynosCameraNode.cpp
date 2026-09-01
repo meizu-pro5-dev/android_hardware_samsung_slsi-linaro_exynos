@@ -17,6 +17,8 @@
 /* #define LOG_NDEBUG 0 */
 #define LOG_TAG "ExynosCameraNode"
 
+#include <errno.h>
+
 #include"ExynosCameraNode.h"
 #include"ExynosCameraUtils.h"
 
@@ -797,6 +799,7 @@ status_t ExynosCameraNode::start(void)
     m_nodeStateLock.lock();
     m_nodeState = NODE_STATE_RUNNING;
     m_flagStart = true;
+    m_flagStreamOn = true;
     m_nodeStateLock.unlock();
 
     EXYNOS_CAMERA_NODE_OUT();
@@ -808,20 +811,51 @@ status_t ExynosCameraNode::stop(void)
 {
     EXYNOS_CAMERA_NODE_IN();
 
+#ifdef M86_NATIVE_HAL3
+    const bool isM86Flite = !strcmp(m_name, "FLITE");
+    if (isM86Flite &&
+        (m_nodeState != NODE_STATE_RUNNING || m_flagStreamOn == false)) {
+        CLOGW("M86_PIPELINE FLITE streamoff skipped state=%d streaming=%d",
+              m_nodeState, m_flagStreamOn);
+        m_nodeStateLock.lock();
+        m_nodeState = NODE_STATE_IN_PREPARE;
+        m_flagStart = false;
+        m_flagStreamOn = false;
+        m_nodeStateLock.unlock();
+        m_removeItemBufferQ();
+        return NO_ERROR;
+    }
+#endif
+
     if (m_nodeState < NODE_STATE_OPENED || m_nodeState > NODE_STATE_RUNNING) {
         CLOGE("ERR(%s[%d]):m_nodeState = [%d] is not valid",
             __FUNCTION__, __LINE__, (int)m_nodeState);
         return INVALID_OPERATION;
     }
 
-    if (m_streamOff() < 0) {
+    status_t streamOffRet = m_streamOff();
+    if (streamOffRet < 0) {
+#ifdef M86_NATIVE_HAL3
+        if (isM86Flite && streamOffRet == -EINVAL) {
+            /* V4L2_CID_IS_S_STREAM(DISABLE) on fimc-is2 may already have
+             * stopped the SS queue. The driver reports that condition as
+             * EINVAL; software ownership still has to be released. */
+            CLOGW("M86_PIPELINE FLITE already stopped; tolerate EINVAL");
+        } else {
+            CLOGE("ERR(%s):m_streamOff fail ret(%d)",
+                  __FUNCTION__, streamOffRet);
+            return streamOffRet;
+        }
+#else
         CLOGE("ERR(%s):m_streamOff fail", __FUNCTION__);
         return INVALID_OPERATION;
+#endif
     }
 
     m_nodeStateLock.lock();
     m_nodeState = NODE_STATE_IN_PREPARE;
     m_flagStart = false;
+    m_flagStreamOn = false;
     m_nodeStateLock.unlock();
 
     m_removeItemBufferQ();
@@ -1103,9 +1137,16 @@ int ExynosCameraNode::m_streamOff(void)
     } else {
         ret = exynos_v4l2_streamoff(m_fd, (enum v4l2_buf_type)m_v4l2ReqBufs.type);
         if (ret < 0) {
+#ifdef M86_NATIVE_HAL3
+            const int savedErrno = errno;
+#endif
             CLOGE("ERR(%s):exynos_v4l2_streamoff(fd:%d, type:%d) fail (%d)",
                 __FUNCTION__, m_fd, (int)m_v4l2ReqBufs.type, ret);
+#ifdef M86_NATIVE_HAL3
+            return savedErrno > 0 ? -savedErrno : ret;
+#else
             return ret;
+#endif
         }
     }
 

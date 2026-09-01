@@ -309,11 +309,12 @@ status_t ExynosCameraMCPipe::stop(void)
 {
     CLOGD("DEBUG(%s[%d])", __FUNCTION__, __LINE__);
     status_t ret = NO_ERROR;
+    status_t firstError = NO_ERROR;
 
     ret = m_stopNode();
     if (ret != NO_ERROR) {
         CLOGE("ERR(%s[%d]):m_stopNode() fail, ret(%d)", __FUNCTION__, __LINE__, ret);
-        return ret;
+        firstError = ret;
     }
 
     m_putBufferThread->requestExitAndWait();
@@ -350,7 +351,7 @@ status_t ExynosCameraMCPipe::stop(void)
 
     CLOGI("INFO(%s[%d]):stop() is succeed, Pipe(%d)", __FUNCTION__, __LINE__, getPipeId());
 
-    return ret;
+    return firstError;
 }
 
 bool ExynosCameraMCPipe::flagStart(void)
@@ -3401,6 +3402,7 @@ status_t ExynosCameraMCPipe::m_stopNode(void)
 {
     CLOGD("DEBUG(%s[%d])", __FUNCTION__, __LINE__);
     status_t ret = NO_ERROR;
+    status_t firstError = NO_ERROR;
 
     for (int i = OUTPUT_NODE; i < OTF_NODE_BASE; i++) {
         /* only M2M mode need stream on/off */
@@ -3410,23 +3412,23 @@ status_t ExynosCameraMCPipe::m_stopNode(void)
             if (ret != NO_ERROR) {
                 CLOGE("ERR(%s[%d]):node(%s)->stop fail, ret(%d)",
                         __FUNCTION__, __LINE__, m_deviceInfo->nodeName[i], ret);
-                /* If stop() is error, driver will recover */
-                /* return ret; */
+                if (firstError == NO_ERROR)
+                    firstError = ret;
             }
 
             ret = m_node[i]->clrBuffers();
             if (ret != NO_ERROR) {
                 CLOGE("ERR(%s[%d]):node(%s)->clrBuffers fail, ret(%d)",
                         __FUNCTION__, __LINE__, m_deviceInfo->nodeName[i], ret);
-                /* If clrBuffers() is error, driver will recover */
-                /* return ret; */
+                if (firstError == NO_ERROR)
+                    firstError = ret;
             }
 
             m_node[i]->removeItemBufferQ();
         }
     }
 
-    return ret;
+    return firstError;
 }
 
 status_t ExynosCameraMCPipe::m_clearNode(void)

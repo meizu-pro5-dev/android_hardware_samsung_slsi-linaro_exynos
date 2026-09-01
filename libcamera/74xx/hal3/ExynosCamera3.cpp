@@ -30,6 +30,24 @@ namespace android {
 #ifdef M86_NATIVE_HAL3
 static Mutex gM86Native3GenerationLock;
 static uint32_t gM86Native3Generation;
+static const char *m86PipelineStateName(ExynosCamera3PipelineState state)
+{
+    switch (state) {
+    case ExynosCamera3PipelineState::UNCONFIGURED:
+        return "UNCONFIGURED";
+    case ExynosCamera3PipelineState::CONFIGURED:
+        return "CONFIGURED";
+    case ExynosCamera3PipelineState::STARTING:
+        return "STARTING";
+    case ExynosCamera3PipelineState::RUNNING:
+        return "RUNNING";
+    case ExynosCamera3PipelineState::FLUSHING:
+        return "FLUSHING";
+    case ExynosCamera3PipelineState::ERROR:
+        return "ERROR";
+    }
+    return "UNKNOWN";
+}
 static status_t applyM86RequestCropToGsc(
         ExynosCameraFrame *frame,
         ExynosCamera3Parameters *parameters,
@@ -62,6 +80,10 @@ ExynosCamera3::ExynosCamera3(int cameraId, camera_metadata_t **info):
     m_m86BuffersReady = false;
     m_m86PipesInitialized = false;
     m_m86ReprocessingPipesInitialized = false;
+    m_previewPipelineState = ExynosCamera3PipelineState::UNCONFIGURED;
+    m_reprocessingPipelineState =
+            ExynosCamera3PipelineState::UNCONFIGURED;
+    m_pipelineGeneration = 0;
     ALOGI("M86_NATIVE3_GRAPH generation=%u camera=%d construct",
           m_m86Generation, cameraId);
 #endif
@@ -1098,6 +1120,16 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
     m_m86PipesInitialized = false;
     m_m86ReprocessingPipesInitialized = false;
     m_m86FrameFactoryStartResult = NO_INIT;
+    {
+        Mutex::Autolock pipelineLock(m_pipelineLock);
+        m_previewPipelineState =
+                ExynosCamera3PipelineState::UNCONFIGURED;
+        m_reprocessingPipelineState =
+                ExynosCamera3PipelineState::UNCONFIGURED;
+        ALOGI("M86_PIPELINE configure state=%s generation=%u",
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration);
+    }
 #else
     if (m_checkConfigStream == false) {
         m_setBuffersThread->run(PRIORITY_DEFAULT);
@@ -1608,9 +1640,17 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
         if (ret != NO_ERROR) {
             ALOGE("M86_NATIVE3_CAPTURE initPipes failed ret=%d; "
                   "abort configure", ret);
+            Mutex::Autolock pipelineLock(m_pipelineLock);
+            m_reprocessingPipelineState =
+                    ExynosCamera3PipelineState::ERROR;
             return ret;
         }
         m_m86ReprocessingPipesInitialized = true;
+        {
+            Mutex::Autolock pipelineLock(m_pipelineLock);
+            m_reprocessingPipelineState =
+                    ExynosCamera3PipelineState::CONFIGURED;
+        }
     }
 
     if (m_m86BuffersReady == false) {
@@ -1628,15 +1668,23 @@ status_t ExynosCamera3::configureStreams(camera3_stream_configuration *stream_li
     /* Move S_FMT/REQBUFS out of the asynchronous first-request path.  This is
      * where format/count incompatibilities belong and makes their status part
      * of configureStreams(). */
-    ret = m86Factory->initPipes();
+    {
+        Mutex::Autolock pipelineLock(m_pipelineLock);
+        m_previewPipelineState = ExynosCamera3PipelineState::CONFIGURED;
+        ret = m_prepareM86PreviewPipeline(m86Factory);
+    }
     if (ret != NO_ERROR) {
         ALOGE("M86_NATIVE3_GRAPH initPipes failed ret=%d; abort configure", ret);
         m_m86PipesInitialized = false;
+        Mutex::Autolock pipelineLock(m_pipelineLock);
+        m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
         return ret;
     }
-    m_m86PipesInitialized = true;
-    ALOGI("M86_NATIVE3_GRAPH configure ready wire=RAW%d flite=0x%x "
+    ALOGI("M86_NATIVE3_GRAPH configure ready state=%s generation=%u "
+          "wire=RAW%d flite=0x%x "
           "preview=0x%x buffers=%d/%d/%d",
+          m86PipelineStateName(m_previewPipelineState),
+          m_pipelineGeneration,
           ExynosCamera3HwCapsM86::sensorWireBitDepth,
           ExynosCamera3HwCapsM86::fliteBayerFormat,
           ExynosCamera3HwCapsM86::previewYuvFormat,
@@ -1707,13 +1755,16 @@ status_t ExynosCamera3::processCaptureRequest(camera3_capture_request *request)
     m_framefactoryCreateThread->join();
 #ifdef M86_NATIVE_HAL3
     if (m_m86SetBuffersResult != NO_ERROR || m_m86BuffersReady == false ||
-        m_m86PipesInitialized == false ||
-        m_m86FrameFactoryCreateResult != NO_ERROR) {
+        m_m86FrameFactoryCreateResult != NO_ERROR ||
+        m_isM86PipelineReady() == false) {
         ALOGE("M86_NATIVE3_REQUEST generation=%u frame=%u rejected="
-              "not-ready buffers=%d ready=%d pipes=%d factory=%d",
+              "not-ready buffers=%d ready=%d pipes=%d factory=%d state=%s "
+              "pipeline-generation=%u",
               m_m86Generation, request->frame_number,
               m_m86SetBuffersResult, m_m86BuffersReady,
-              m_m86PipesInitialized, m_m86FrameFactoryCreateResult);
+              m_m86PipesInitialized, m_m86FrameFactoryCreateResult,
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration);
         ret = NO_INIT;
         goto req_err;
     }
@@ -1885,6 +1936,9 @@ status_t ExynosCamera3::flush()
     int requestIndex = -1;
     status_t ret = NO_ERROR;
     ExynosCameraBufferManager *bufferMgr = NULL;
+#ifdef M86_NATIVE_HAL3
+    status_t pipelineStopResult = NO_ERROR;
+#endif
 
     /*
      * This flag should be set before stoping all pipes,
@@ -1892,8 +1946,20 @@ status_t ExynosCamera3::flush()
      */
 #ifdef M86_NATIVE_HAL3
     m_flushInProgress = true;
-    ALOGI("M86_NATIVE3_FLUSH generation=%u begin requests=%u frames=%zu",
-          m_m86Generation, m_requestMgr->getRequestCount(), list->size());
+    {
+        Mutex::Autolock pipelineLock(m_pipelineLock);
+        m_previewPipelineState = ExynosCamera3PipelineState::FLUSHING;
+        m_reprocessingPipelineState =
+                ExynosCamera3PipelineState::FLUSHING;
+        m_m86PipesInitialized = false;
+        m_m86ReprocessingPipesInitialized = false;
+        ++m_pipelineGeneration;
+        ALOGI("M86_NATIVE3_FLUSH generation=%u pipeline-generation=%u "
+              "state=%s begin requests=%u frames=%zu",
+              m_m86Generation, m_pipelineGeneration,
+              m86PipelineStateName(m_previewPipelineState),
+              m_requestMgr->getRequestCount(), list->size());
+    }
 #endif
     m_flushFlag = true;
     m_captureResultDoneCondition.signal();
@@ -1969,8 +2035,13 @@ status_t ExynosCamera3::flush()
             }
 
             ret = m_stopFrameFactory(m_frameFactory[i]);
-            if (ret < 0)
+            if (ret < 0) {
                CLOGE2("m_frameFactory[%d] stopPipes fail", i);
+#ifdef M86_NATIVE_HAL3
+               if (pipelineStopResult == NO_ERROR)
+                   pipelineStopResult = ret;
+#endif
+            }
 
             CLOGD2("m_frameFactory[%d] stopPipes", i);
         }
@@ -2179,9 +2250,41 @@ func_exit:
 #ifdef M86_NATIVE_HAL3
     m_requestMgr->flush();
     m_flushWaitEnable = false;
+    {
+        Mutex::Autolock pipelineLock(m_pipelineLock);
+        m_flagStartFrameFactory = false;
+        m_flagStartReprocessingFrameFactory = false;
+        m_m86PipesInitialized = false;
+        m_m86ReprocessingPipesInitialized = false;
+        if (pipelineStopResult == NO_ERROR && m_checkConfigStream == true) {
+            m_previewPipelineState =
+                    ExynosCamera3PipelineState::CONFIGURED;
+            ExynosCamera3FrameFactory *reprocessingFactory =
+                    m_frameFactory[FRAME_FACTORY_TYPE_REPROCESSING];
+            m_reprocessingPipelineState =
+                    reprocessingFactory != NULL &&
+                    reprocessingFactory->isCreated()
+                    ? ExynosCamera3PipelineState::CONFIGURED
+                    : ExynosCamera3PipelineState::UNCONFIGURED;
+        } else if (pipelineStopResult == NO_ERROR) {
+            m_previewPipelineState =
+                    ExynosCamera3PipelineState::UNCONFIGURED;
+            m_reprocessingPipelineState =
+                    ExynosCamera3PipelineState::UNCONFIGURED;
+        } else {
+            m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
+            m_reprocessingPipelineState =
+                    ExynosCamera3PipelineState::ERROR;
+        }
+        ALOGI("M86_PIPELINE flush-complete state=%s generation=%u stop=%d",
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration, pipelineStopResult);
+    }
     m_flushInProgress = false;
-    ALOGI("M86_NATIVE3_FLUSH generation=%u complete ret=%d",
-          m_m86Generation, ret);
+    if (pipelineStopResult != NO_ERROR && ret == NO_ERROR)
+        ret = pipelineStopResult;
+    ALOGI("M86_NATIVE3_FLUSH generation=%u complete ret=%d stop=%d",
+          m_m86Generation, ret, pipelineStopResult);
 #endif
     CLOGD2("-OUT-");
     return ret;
@@ -3764,6 +3867,19 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
     ExynosCamera3FrameFactory *factory = NULL;
     ExynosCameraRequest *request = NULL;
     uint32_t prepare = 1;
+#ifdef M86_NATIVE_HAL3
+    /* Serialize the complete CONFIGURED -> RUNNING transition with flush(). */
+    Mutex::Autolock pipelineLock(m_pipelineLock);
+
+    if (m_previewPipelineState != ExynosCamera3PipelineState::CONFIGURED &&
+        m_previewPipelineState != ExynosCamera3PipelineState::RUNNING) {
+        ALOGE("M86_PIPELINE start rejected state=%s generation=%u",
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration);
+        m_m86FrameFactoryStartResult = INVALID_OPERATION;
+        return false;
+    }
+#endif
 
     if (m_requestMgr->getServiceRequestCount() < 1) {
         ALOGE("ERR(%s[%d]):There is NO available request!!! \"processCaptureRequest()\" must be called, first!!!", __FUNCTION__, __LINE__);
@@ -3772,6 +3888,30 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
 #endif
         return false;
     }
+
+#ifdef M86_NATIVE_HAL3
+    /* Rebuild V4L2 queues before taking ownership of the first request. If
+     * REQBUFS fails, processCaptureRequest() can return the request untouched. */
+    factory = m_frameFactory[FRAME_FACTORY_TYPE_CAPTURE_PREVIEW];
+    if (factory == NULL) {
+        m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
+        m_m86FrameFactoryStartResult = NO_INIT;
+        return false;
+    }
+
+    if (m_previewPipelineState == ExynosCamera3PipelineState::CONFIGURED) {
+        m_previewPipelineState = ExynosCamera3PipelineState::STARTING;
+        ALOGI("M86_PIPELINE state=%s generation=%u action=initPipes",
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration);
+        ret = m_prepareM86PreviewPipeline(factory);
+        if (ret != NO_ERROR) {
+            m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
+            m_m86FrameFactoryStartResult = ret;
+            return false;
+        }
+    }
+#endif
 
     /* 1. Get the first request from the request manager */
     m_popRequest(&request);
@@ -3812,6 +3952,8 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
         ALOGE("ERR(%s[%d]):Failed to create prepare frame, ret %d",
               __FUNCTION__, __LINE__, ret);
 #ifdef M86_NATIVE_HAL3
+        m_m86PipesInitialized = false;
+        m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
         m_m86FrameFactoryStartResult = ret;
 #endif
         return false;
@@ -3822,6 +3964,8 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
             ALOGE("ERR(%s[%d]):Failed to createFrameFunc for preparing frame. prepareCount %d/%d",
                     __FUNCTION__, __LINE__, i, prepare);
 #ifdef M86_NATIVE_HAL3
+            m_m86PipesInitialized = false;
+            m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
             m_m86FrameFactoryStartResult = ret;
             return false;
 #endif
@@ -3835,7 +3979,11 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
          * - call startInitialThreads()
          */
         if (m_flagStartFrameFactory == false) {
+#ifdef M86_NATIVE_HAL3
+            ret = m_startM86PreviewPipeline(factory);
+#else
             ret = m_startFrameFactory(factory);
+#endif
             if (ret != NO_ERROR) {
                 ALOGE("ERR(%s[%d]):Failed to start preview factory, ret %d",
                       __FUNCTION__, __LINE__, ret);
@@ -3845,6 +3993,14 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
                 return false;
             }
         }
+#ifdef M86_NATIVE_HAL3
+        else if (m_previewPipelineState ==
+                 ExynosCamera3PipelineState::STARTING) {
+            /* Defensive normalization for old callers that left only the
+             * factory flag set. */
+            m_previewPipelineState = ExynosCamera3PipelineState::RUNNING;
+        }
+#endif
 
         if (m_shotDoneQ != NULL)
             m_shotDoneQ->release();
@@ -3888,7 +4044,10 @@ bool ExynosCamera3::m_frameFactoryStartThreadFunc(void)
     m_frameFactoryStartDone = true;
 #ifdef M86_NATIVE_HAL3
     m_m86FrameFactoryStartResult = NO_ERROR;
-    ALOGI("M86_NATIVE3_GRAPH synchronous first-request start complete");
+    ALOGI("M86_NATIVE3_GRAPH synchronous first-request start complete "
+          "state=%s generation=%u",
+          m86PipelineStateName(m_previewPipelineState),
+          m_pipelineGeneration);
 #endif
 
     return false;
@@ -3947,6 +4106,95 @@ status_t ExynosCamera3::m_constructFrameFactory(void)
     return ret;
 }
 
+#ifdef M86_NATIVE_HAL3
+status_t ExynosCamera3::m_prepareM86PreviewPipeline(
+        ExynosCamera3FrameFactory *factory)
+{
+    if (factory == NULL || factory->isCreated() == false ||
+        m_m86BuffersReady == false) {
+        ALOGE("M86_PIPELINE prepare rejected factory=%p created=%d buffers=%d",
+              factory, factory != NULL ? factory->isCreated() : 0,
+              m_m86BuffersReady);
+        return NO_INIT;
+    }
+
+    if (m_previewPipelineState != ExynosCamera3PipelineState::CONFIGURED &&
+        m_previewPipelineState != ExynosCamera3PipelineState::STARTING) {
+        ALOGE("M86_PIPELINE prepare rejected state=%s generation=%u",
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration);
+        return INVALID_OPERATION;
+    }
+
+    if (m_m86PipesInitialized == true)
+        return NO_ERROR;
+
+    status_t ret = factory->initPipes();
+    if (ret != NO_ERROR) {
+        ALOGE("M86_PIPELINE initPipes failed state=%s generation=%u ret=%d",
+              m86PipelineStateName(m_previewPipelineState),
+              m_pipelineGeneration, ret);
+        return ret;
+    }
+
+    m_m86PipesInitialized = true;
+    ALOGI("M86_PIPELINE initPipes complete state=%s generation=%u",
+          m86PipelineStateName(m_previewPipelineState),
+          m_pipelineGeneration);
+    return NO_ERROR;
+}
+
+status_t ExynosCamera3::m_startM86PreviewPipeline(
+        ExynosCamera3FrameFactory *factory)
+{
+    if (m_previewPipelineState == ExynosCamera3PipelineState::RUNNING)
+        return NO_ERROR;
+
+    if (m_previewPipelineState != ExynosCamera3PipelineState::STARTING ||
+        m_m86PipesInitialized == false) {
+        ALOGE("M86_PIPELINE start rejected state=%s initialized=%d "
+              "generation=%u",
+              m86PipelineStateName(m_previewPipelineState),
+              m_m86PipesInitialized, m_pipelineGeneration);
+        return INVALID_OPERATION;
+    }
+
+    status_t ret = m_startFrameFactory(factory);
+    if (ret != NO_ERROR) {
+        m_rollbackM86PreviewPipeline(factory, ret);
+        return ret;
+    }
+
+    m_previewPipelineState = ExynosCamera3PipelineState::RUNNING;
+    ALOGI("M86_PIPELINE state=%s generation=%u action=start-complete",
+          m86PipelineStateName(m_previewPipelineState),
+          m_pipelineGeneration);
+    return NO_ERROR;
+}
+
+void ExynosCamera3::m_rollbackM86PreviewPipeline(
+        ExynosCamera3FrameFactory *factory, status_t cause)
+{
+    status_t stopRet = NO_ERROR;
+
+    if (factory != NULL && factory->isCreated())
+        stopRet = factory->stopPipes();
+
+    m_flagStartFrameFactory = false;
+    m_m86PipesInitialized = false;
+    m_previewPipelineState = ExynosCamera3PipelineState::ERROR;
+    ALOGE("M86_PIPELINE rollback generation=%u cause=%d stop=%d",
+          m_pipelineGeneration, cause, stopRet);
+}
+
+bool ExynosCamera3::m_isM86PipelineReady(void)
+{
+    Mutex::Autolock pipelineLock(m_pipelineLock);
+    return m_previewPipelineState == ExynosCamera3PipelineState::CONFIGURED ||
+           m_previewPipelineState == ExynosCamera3PipelineState::RUNNING;
+}
+#endif
+
 status_t ExynosCamera3::m_startFrameFactory(ExynosCamera3FrameFactory *factory)
 {
     status_t ret = OK;
@@ -4002,11 +4250,15 @@ status_t ExynosCamera3::m_stopFrameFactory(ExynosCamera3FrameFactory *factory)
         ret = factory->stopPipes();
         if (ret < 0) {
             CLOGE2("stopPipe fail");
-            return ret;
         }
     }
 
+    /* A hardware stop error must never leave the software lifecycle marked
+     * RUNNING. stopPipes() performs best-effort queue cleanup. */
     m_flagStartFrameFactory = false;
+#ifdef M86_NATIVE_HAL3
+    m_m86PipesInitialized = false;
+#endif
 
     return ret;
 }
@@ -8940,14 +9192,34 @@ bool ExynosCamera3::m_reprocessingFrameFactoryStartThreadFunc(void)
 {
     status_t ret = 0;
     ExynosCamera3FrameFactory *factory = NULL;
+#ifdef M86_NATIVE_HAL3
+    Mutex::Autolock pipelineLock(m_pipelineLock);
+    if (m_reprocessingPipelineState ==
+            ExynosCamera3PipelineState::RUNNING)
+        return false;
+    if (m_reprocessingPipelineState !=
+            ExynosCamera3PipelineState::CONFIGURED) {
+        ALOGE("M86_PIPELINE reprocessing start rejected state=%s "
+              "generation=%u",
+              m86PipelineStateName(m_reprocessingPipelineState),
+              m_pipelineGeneration);
+        return false;
+    }
+    m_reprocessingPipelineState = ExynosCamera3PipelineState::STARTING;
+#endif
 
     factory = m_frameFactory[FRAME_FACTORY_TYPE_REPROCESSING];
     if (factory == NULL) {
         CLOGE2("Can't start FrameFactory!!!! FrameFactory is NULL!!");
-
+#ifdef M86_NATIVE_HAL3
+        m_reprocessingPipelineState = ExynosCamera3PipelineState::ERROR;
+#endif
         return false;
     } else if (factory->isCreated() == false) {
         CLOGE2("Reprocessing FrameFactory is NOT created!");
+#ifdef M86_NATIVE_HAL3
+        m_reprocessingPipelineState = ExynosCamera3PipelineState::ERROR;
+#endif
         return false;
     }
 
@@ -8955,6 +9227,9 @@ bool ExynosCamera3::m_reprocessingFrameFactoryStartThreadFunc(void)
     ret = m_setupReprocessingPipeline();
     if (ret != NO_ERROR) {
         CLOGE2("Failed to setupReprocessingPipeline. ret %d", ret);
+#ifdef M86_NATIVE_HAL3
+        m_reprocessingPipelineState = ExynosCamera3PipelineState::ERROR;
+#endif
         return false;
     }
 
@@ -8963,6 +9238,7 @@ bool ExynosCamera3::m_reprocessingFrameFactoryStartThreadFunc(void)
         ret = factory->initPipes();
         if (ret < 0) {
             CLOGE2("Failed to initPipes. ret %d", ret);
+            m_reprocessingPipelineState = ExynosCamera3PipelineState::ERROR;
             return false;
         }
         m_m86ReprocessingPipesInitialized = true;
@@ -8979,8 +9255,19 @@ bool ExynosCamera3::m_reprocessingFrameFactoryStartThreadFunc(void)
     if (ret < 0) {
         CLOGE2("Failed to startReprocessingFrameFactory");
         /* TODO: Need release buffers and error exit */
+#ifdef M86_NATIVE_HAL3
+        m_m86ReprocessingPipesInitialized = false;
+        m_reprocessingPipelineState = ExynosCamera3PipelineState::ERROR;
+#endif
         return false;
     }
+
+#ifdef M86_NATIVE_HAL3
+    m_reprocessingPipelineState = ExynosCamera3PipelineState::RUNNING;
+    ALOGI("M86_PIPELINE reprocessing state=%s generation=%u",
+          m86PipelineStateName(m_reprocessingPipelineState),
+          m_pipelineGeneration);
+#endif
 
     return false;
 }

@@ -27,6 +27,9 @@
 #include "ExynosCamera3FrameFactory.h"
 #include "ExynosCamera3FrameFactoryPreview.h"
 #include "ExynosCamera3FrameReprocessingFactory.h"
+#ifdef M86_NATIVE_HAL3
+#include "ExynosCamera3PipelineState.h"
+#endif
 
 namespace android {
 
@@ -229,6 +232,14 @@ private:
     status_t    m_completeRequestWithErrorM86(
                         uint32_t frameCount, bool drainServiceBuffers);
     status_t    m_completePendingRequestsWithErrorM86(void);
+    status_t    m_prepareM86PreviewPipeline(
+                        ExynosCamera3FrameFactory *factory);
+    status_t    m_startM86PreviewPipeline(
+                        ExynosCamera3FrameFactory *factory);
+    void        m_rollbackM86PreviewPipeline(
+                        ExynosCamera3FrameFactory *factory,
+                        status_t cause);
+    bool        m_isM86PipelineReady(void);
 #endif
 
     /* helper functions for configuration options */
@@ -323,8 +334,14 @@ private:
     status_t                        m_m86FrameFactoryCreateResult;
     status_t                        m_m86FrameFactoryStartResult;
     bool                            m_m86BuffersReady;
+    /* Kept as low-level REQBUFS bookkeeping. Lifecycle decisions use the
+     * explicit states below. */
     bool                            m_m86PipesInitialized;
     bool                            m_m86ReprocessingPipesInitialized;
+    ExynosCamera3PipelineState      m_previewPipelineState;
+    ExynosCamera3PipelineState      m_reprocessingPipelineState;
+    uint32_t                        m_pipelineGeneration;
+    mutable Mutex                   m_pipelineLock;
 #endif
     bool                            m_flagStartFrameFactory;
     bool                            m_flagStartReprocessingFrameFactory;

@@ -326,14 +326,15 @@ status_t ExynosCameraPipe::stop(void)
         return INVALID_OPERATION;
     }
 
-    int ret = 0;
+    status_t ret = NO_ERROR;
+    status_t firstError = NO_ERROR;
 
     m_flagStartPipe = false;
 
     ret = m_mainNode->stop();
     if (ret < 0) {
         CLOGE("ERR(%s): node stop fail, ret(%d)", __FUNCTION__, ret);
-        return ret;
+        firstError = ret;
     }
 
     m_mainThread->requestExitAndWait();
@@ -341,7 +342,8 @@ status_t ExynosCameraPipe::stop(void)
     ret = m_mainNode->clrBuffers();
     if (ret < 0) {
         CLOGE("ERR(%s): node clrBuffers fail, ret(%d)", __FUNCTION__, ret);
-        return ret;
+        if (firstError == NO_ERROR)
+            firstError = ret;
     }
 
     CLOGD("DEBUG(%s[%d]): thead exited", __FUNCTION__, __LINE__);
@@ -367,7 +369,7 @@ status_t ExynosCameraPipe::stop(void)
 
     m_flagIgnoreFlip = false;
 
-    return NO_ERROR;
+    return firstError;
 }
 
 bool ExynosCameraPipe::flagStart(void)
