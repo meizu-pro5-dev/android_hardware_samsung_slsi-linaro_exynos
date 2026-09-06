@@ -161,10 +161,15 @@ sp<GraphicBuffer> ExynosCameraGraphicBufferAllocator::m_alloc(int index,
     }
 
     if (planeCount == 1) {
-#ifdef M86_NATIVE_HAL3
-        /* m86 keeps the Android 10 Exynos gralloc handle contract. */
+#if defined(M86_NATIVE_HAL3) && !defined(M86_GRALLOC_R22P0)
+        /* The r15 rollback product retains the Flyme handle contract. */
         m_privateHandle[index] = new private_handle_t(fdArr[0], bufSize[0], grallocUsage, width, height,
             halPixelFormat, static_cast<uint64_t>(halPixelFormat), halPixelFormat, stride, height, 0);
+#elif defined(M86_NATIVE_HAL3)
+        /* Match the r22 allocator without replacing real stride with width. */
+        m_privateHandle[index] = new private_handle_t(fdArr[0], -1, -1, bufSize[0], 0, 0,
+            grallocUsage, width, height, halPixelFormat, static_cast<uint64_t>(halPixelFormat),
+            halPixelFormat, stride, height, 0);
 #else
         m_privateHandle[index] = new private_handle_t(fdArr[0], -1, -1, bufSize[0], 0, 0, grallocUsage, width, height,
             halPixelFormat, halPixelFormat, halPixelFormat, width, height, 0);
