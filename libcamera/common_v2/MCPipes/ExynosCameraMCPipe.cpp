@@ -3042,6 +3042,18 @@ status_t ExynosCameraMCPipe::m_setPipeInfo(camera_pipe_info_t *pipeInfos)
         }
     }
 
+#ifdef M86_NATIVE_HAL3
+    if (!m_reprocessing && getPipeId() == PIPE_3AA) {
+        for (int i = 0; i < MAX_NODE; ++i) {
+            if (m_secondaryNode[i] == NULL || pipeInfos[i].rectInfo.fullW <= 0 ||
+                pipeInfos[i].rectInfo.fullH <= 0)
+                continue;
+            ret = m_setNodeInfo(m_secondaryNode[i], &pipeInfos[i], 2, YUV_FULL_RANGE);
+            if (ret != NO_ERROR)
+                return ret;
+        }
+    }
+#endif
     return ret;
 }
 

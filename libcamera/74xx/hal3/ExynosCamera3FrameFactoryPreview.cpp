@@ -1384,6 +1384,21 @@ status_t ExynosCamera3FrameFactoryPreview::m_initPipes(void)
         pipeInfo[scpNodeType].bufInfo.count = config->current->bufInfo.num_preview_buffers;
     }
 
+#ifdef M86_NATIVE_HAL3
+    /* OTF nodes still require S_FMT: the kernel validates their per-frame
+     * crops against these envelopes even when no DMA buffer is requested. */
+    for (int pipe : {PIPE_3AP, PIPE_ISP, PIPE_ISPP, PIPE_DIS}) {
+        const enum NODE_TYPE node = getNodeType(pipe);
+        pipeInfo[node].rectInfo.fullW = hwPreviewW;
+        pipeInfo[node].rectInfo.fullH = hwPreviewH;
+        pipeInfo[node].rectInfo.colorFormat =
+                (pipe == PIPE_3AP || pipe == PIPE_ISP) ? bayerFormat : V4L2_PIX_FMT_YUYV;
+        pipeInfo[node].bufInfo.type = (pipe == PIPE_ISP || pipe == PIPE_DIS)
+                ? V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE : V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        pipeInfo[node].bufInfo.memory = V4L2_CAMERA_MEMORY_TYPE;
+        pipeInfo[node].bufInfo.count = 0;
+    }
+#endif
     ret = m_pipes[INDEX(PIPE_3AA)]->setupPipe(pipeInfo, sensorIds, secondarySensorIds);
     if (ret < 0) {
         CLOGE2("3AA setupPipe fail, ret(%d)", ret);

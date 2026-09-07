@@ -1614,6 +1614,15 @@ status_t ExynosCamera3MetadataConverter::translateControlControlData(CameraMetad
             dst->ctl.aa.vendor_afmode_option = 0x00;
             break;
         }
+#ifdef M86_NATIVE_HAL3
+        /* M86 has an IMX230 phase-detection channel, not a companion PAF
+         * device. Keep the bring-up option explicit until measured on FW. */
+        char pdaf[PROPERTY_VALUE_MAX];
+        property_get("vendor.camera.m86.pdaf", pdaf, "0");
+        if (m_cameraId == CAMERA_ID_BACK && pdaf[0] == '1' &&
+            dst->ctl.aa.afMode != AA_AFMODE_OFF)
+            dst->ctl.aa.vendor_afmode_option |= SET_BIT(AA_AFMODE_OPTION_BIT_IMX230_PDAF);
+#endif
         ALOGV("DEBUG(%s):ANDROID_CONTROL_AF_MODE(%d)", __FUNCTION__, entry.data.u8[0]);
     }
 
@@ -2366,6 +2375,14 @@ status_t ExynosCamera3MetadataConverter::translateTonemapControlData(CameraMetad
 
     dst = &dst_ext->shot;
     dst->magicNumber = SHOT_MAGIC_NUMBER;
+
+#ifdef M86_NATIVE_HAL3
+    /* Explicit DRC bring-up control; do not advertise HDR from a tone
+     * mapping block alone. Requires the matching ENABLE_DRC kernel. */
+    char drc[PROPERTY_VALUE_MAX];
+    property_get("vendor.camera.m86.drc", drc, "0");
+    dst_ext->drc_bypass = drc[0] == '1' ? 0 : 1;
+#endif
 
     if (settings.exists(ANDROID_TONEMAP_MODE)) {
         entry = settings.find(ANDROID_TONEMAP_MODE);

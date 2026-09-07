@@ -3332,7 +3332,24 @@ status_t ServiceExynosCameraBufferManager::m_getBuffer(int *bufIndex, int *acqui
     *acquireFence = -1;
     *releaseFence = -1;
 
-    ptrFence = m_popFence(&m_fenceList);
+#ifdef M86_NATIVE_HAL3
+    if (*bufIndex >= 0) {
+        /* Error completion can drain a specific registered service slot.
+         * Never consume another request's acquire fence. */
+        Mutex::Autolock lock(m_fenceListLock);
+        for (List<ExynosCameraFence *>::iterator it = m_fenceList.begin();
+             it != m_fenceList.end(); ++it) {
+            if ((*it)->getIndex() == *bufIndex) {
+                ptrFence = *it;
+                m_fenceList.erase(it);
+                break;
+            }
+        }
+    } else
+#endif
+    {
+        ptrFence = m_popFence(&m_fenceList);
+    }
     if (ptrFence == NULL) {
         CLOGE("DEBUG(%s[%d]):m_popFence() fail", __FUNCTION__, __LINE__);
         ret = INVALID_OPERATION;

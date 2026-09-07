@@ -1543,6 +1543,17 @@ bool ExynosCamera3Parameters::m_isSupportedPreviewSize(const int width,
 
 status_t ExynosCamera3Parameters::m_getPreviewSizeList(int *sizeList)
 {
+#ifdef M86_NATIVE_HAL3
+    if (m_cameraId == CAMERA_ID_BACK &&
+        (m_cameraInfo.previewW == 3840 || m_cameraInfo.videoW == 3840)) {
+        /* IMX230 mode 2: use a native 4K crop, never upscale FHD BDS. */
+        const int uhd[SIZE_LUT_INDEX_END] = {SIZE_RATIO_16_9,
+            3856, 2170, 3856, 2170, 3840, 2160, 3840, 2160, 3840, 2160};
+        memcpy(sizeList, uhd, sizeof(uhd));
+        return NO_ERROR;
+    }
+#endif
+
     int *tempSizeList = NULL;
     int configMode = -1;
 

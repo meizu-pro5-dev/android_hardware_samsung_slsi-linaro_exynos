@@ -21,6 +21,7 @@
 
 #include "ExynosCamera3.h"
 #ifdef M86_NATIVE_HAL3
+#include "gralloc_priv.h"
 #include "ExynosCamera3FrameFactoryPreviewM86.h"
 #include "ExynosCamera3FrameReprocessingFactoryM86.h"
 #endif
@@ -243,7 +244,9 @@ status_t  ExynosCamera3::m_setConfigInform() {
             ExynosCamera3HwCapsM86::previewBufferCount;
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_request_video_buffers =
             ExynosCamera3HwCapsM86::previewBufferCount;
-    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_min_block_request = 4;
+    /* Keep enough service requests for sensor-control delay plus the
+     * in-flight 3AA/GSC frames, otherwise repeating streams starve. */
+    exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_min_block_request = 8;
     exynosConfig.info[CONFIG_MODE::NORMAL].bufInfo.num_max_block_request =
             ExynosCamera3HwCapsM86::previewBufferCount;
 #endif
@@ -4920,6 +4923,11 @@ bool ExynosCamera3::m_selectBayerThreadFunc()
 
 CLEAN:
     if (frame != NULL) {
+#ifdef M86_NATIVE_HAL3
+        /* No capture pipe owns this request yet. Return its pending service
+         * buffers so a failed selection cannot block ordered callbacks. */
+        m_completeRequestWithErrorM86(frame->getFrameCount(), true);
+#endif
         frame->frameUnlock();
         ret = m_removeFrameFromList(&m_captureProcessList, &m_captureProcessLock, frame);
         if (ret != NO_ERROR)
@@ -5147,6 +5155,7 @@ status_t ExynosCamera3::m_getBayerBuffer(uint32_t pipeId, uint32_t frameCount, E
         m_parameters->getReprocessingBayerMode() == REPROCESSING_BAYER_MODE_DIRTY_DYNAMIC) {
         if (updateDmShot == NULL) {
             CLOGE2("updateDmShot is NULL");
+            ret = BAD_VALUE;
             goto CLEAN;
         }
 
@@ -5176,8 +5185,10 @@ CLEAN:
     if (bayerFrame != NULL) {
         bayerFrame->frameUnlock();
 
-        ret = m_searchFrameFromList(&m_processList, &m_processLock, bayerFrame->getFrameCount(), &inListFrame);
-        if (ret < 0) {
+        const status_t cleanupRet = m_searchFrameFromList(
+                &m_processList, &m_processLock,
+                bayerFrame->getFrameCount(), &inListFrame);
+        if (cleanupRet < 0) {
             CLOGE2("searchFrameFromList fail");
         } else {
             CLOGD2("Selected frame(%d) complete, Delete", bayerFrame->getFrameCount());
@@ -6825,7 +6836,15 @@ status_t ExynosCamera3::m_handlePreviewFrame(ExynosCameraFrame *frame, int pipeI
         }
 
         if (0 <= t3acBuffer.index) {
+            /* 88xx retains internal Bayer for reprocessing independently
+             * of the JPEG request flag. JPEG-only requests may use internal
+             * sensor frames, which do not carry FrameCapture. */
             if (m_parameters->isUseYuvReprocessing() == true
+#ifdef M86_NATIVE_HAL3
+                || (m_parameters->isReprocessing() &&
+                    reprocessingBayerMode == REPROCESSING_BAYER_MODE_DIRTY_ALWAYS_ON &&
+                    frame->getRequest(PIPE_3AC))
+#endif
                 || frame->getFrameCapture() == true) {
                 if (m_parameters->getHighSpeedRecording() == true) {
                     if (m_parameters->isUsing3acForIspc() == true)
@@ -8484,6 +8503,7 @@ status_t ExynosCamera3::m_completeRequestWithErrorM86(
                  * error buffer, an unconsumed acquire fence becomes the
                  * release fence required by the Camera3 contract. */
                 if (bufferMgr != NULL &&
+                    bufferMgr->getIndexByHandle(streamBuffer.buffer, &requestIndex) == NO_ERROR &&
                     bufferMgr->getBuffer(
                             &requestIndex,
                             EXYNOS_CAMERA_BUFFER_POSITION_IN_HAL,
@@ -8622,6 +8642,20 @@ status_t ExynosCamera3::m_pushResult(uint32_t frameCount, struct camera2_shot_ex
         return ret;
     }
 
+#ifdef M86_NATIVE_HAL3
+    if (frameCount % 60 == 0) {
+        const camera2_pdaf_udm &pdaf = src_ext->shot.udm.companion.pdaf;
+        ALOGI("M86_NATIVE3_FEATURE camera=%d frame=%u afOption=0x%x af=%d "
+              "pdaf=%ux%u reliability=%u laserMm=%u fd=%d fdBypass=%u "
+              "frameDuration=%llu exposure=%llu drcBypass=%u",
+              m_cameraId, frameCount, src_ext->shot.ctl.aa.vendor_afmode_option,
+              src_ext->shot.dm.aa.afState, pdaf.numCol, pdaf.numRow,
+              pdaf.singleResult.reliability, src_ext->shot.udm.laserAf.distance,
+              src_ext->shot.dm.stats.faceDetectMode, src_ext->fd_bypass,
+              src_ext->shot.dm.sensor.frameDuration,
+              src_ext->shot.dm.sensor.exposureTime, src_ext->drc_bypass);
+    }
+#endif
     currentPipelineDepth = dst_ext.shot.dm.request.pipelineDepth;
     currentSensorTimestamp = dst_ext.shot.dm.sensor.timeStamp;
     currentTimestampBoot = dst_ext.shot.udm.sensor.timeStampBoot;
@@ -8698,7 +8732,21 @@ status_t ExynosCamera3::m_pushJpegResult(ExynosCameraFrame *frame, int size, Exy
     camera3_jpeg_blob_t jpeg_blob;
     jpeg_blob.jpeg_blob_id = CAMERA3_JPEG_BLOB_ID;
     jpeg_blob.jpeg_size = size;
+#ifdef M86_NATIVE_HAL3
+    /* HIDL places the trailer at the logical BLOB width, not the HAL's
+     * image-size estimate or the page-aligned gralloc allocation size. */
+    const private_handle_t *handle = private_handle_t::dynamicCast(*streamBuffer.buffer);
+    if (handle == NULL || buffer->addr[0] == NULL ||
+        handle->width < (int)sizeof(jpeg_blob) || handle->width > handle->size ||
+        size <= 0 || size > handle->width - (int)sizeof(jpeg_blob))
+        return BAD_VALUE;
+    memcpy(buffer->addr[0] + handle->width - sizeof(jpeg_blob),
+           &jpeg_blob, sizeof(jpeg_blob));
+    ALOGI("M86_NATIVE3_JPEG frame=%u bytes=%d blobWidth=%d",
+          frame->getFrameCount(), size, handle->width);
+#else
     memcpy(buffer->addr[0]+buffer->size[0]-sizeof(camera3_jpeg_blob_t), &jpeg_blob, sizeof(camera3_jpeg_blob_t));
+#endif
 
     request = m_requestMgr->getServiceRequest(frame->getFrameCount());
 
@@ -8714,6 +8762,14 @@ status_t ExynosCamera3::m_pushJpegResult(ExynosCameraFrame *frame, int size, Exy
 #endif
 
     CameraMetadata setting = request->getResultMeta();
+#ifdef M86_NATIVE_HAL3
+    /* Internal-frame captures must return the same sensor time used by
+     * their shutter notification, even if ISP reprocessing omits it. */
+    const int64_t sensorTimestamp = request->getSensorTimestamp();
+    if (sensorTimestamp <= 0)
+        return BAD_VALUE;
+    setting.update(ANDROID_SENSOR_TIMESTAMP, &sensorTimestamp, 1);
+#endif
     int32_t jpegsize = size;
     ret = setting.update(ANDROID_JPEG_SIZE, &jpegsize, 1);
     if (ret < 0) {
@@ -9340,7 +9396,15 @@ status_t ExynosCamera3::m_handleInternalFrame(ExynosCameraFrame *frame)
         }
 
         if (0 <= t3acBuffer.index) {
+            /* 88xx retains internal Bayer for reprocessing independently
+             * of the JPEG request flag. JPEG-only requests may use internal
+             * sensor frames, which do not carry FrameCapture. */
             if (m_parameters->isUseYuvReprocessing() == true
+#ifdef M86_NATIVE_HAL3
+                || (m_parameters->isReprocessing() &&
+                    reprocessingBayerMode == REPROCESSING_BAYER_MODE_DIRTY_ALWAYS_ON &&
+                    frame->getRequest(PIPE_3AC))
+#endif
                 || frame->getFrameCapture() == true) {
                 if (m_parameters->getHighSpeedRecording() == true) {
                     if (m_parameters->isUsing3acForIspc() == true)
