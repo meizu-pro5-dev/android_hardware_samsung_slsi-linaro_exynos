@@ -9,7 +9,11 @@
 #include <hardware/camera.h>
 #include <hardware/camera3.h>
 #include <hardware/gralloc.h>
+#ifdef M86_NATIVE_HAL3
+#include <system/camera.h>
+#else
 #include <camera/Camera.h>
+#endif
 #include <camera/CameraParameters.h>
 #include <camera/CameraMetadata.h>
 #include <media/hardware/MetadataBufferType.h>

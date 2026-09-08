@@ -31,7 +31,11 @@
 #include <binder/MemoryHeapBase.h>
 #include <hardware/camera.h>
 #include <hardware/gralloc.h>
+#ifdef M86_NATIVE_HAL3
+#include <system/camera.h>
+#else
 #include <camera/Camera.h>
+#endif
 #include <camera/CameraParameters.h>
 #include <media/hardware/MetadataBufferType.h>
 #include <map>
