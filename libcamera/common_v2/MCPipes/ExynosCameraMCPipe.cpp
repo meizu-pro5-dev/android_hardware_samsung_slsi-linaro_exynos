@@ -3180,6 +3180,24 @@ status_t ExynosCameraMCPipe::m_setNodeInfo(ExynosCameraNode *node, camera_pipe_i
                 CLOGE("ERR(%s[%d]):node->setFormat() fail", __FUNCTION__, __LINE__);
                 return ret;
             }
+
+#ifdef M86_NATIVE_HAL3
+            /* M86 OTF nodes need a format envelope but no DMA buffers.
+             * S_FMT leaves the kernel video context in S_FORMAT; another
+             * S_FMT is legal only after REQBUFS moves it to S_BUFS. Complete
+             * that transition even for count zero, before any stream starts.
+             * clrBuffers() cannot do this: it skips unallocated queues. */
+            if (pipeInfos->bufInfo.count == 0) {
+                ret = node->reqBuffers();
+                if (ret != NO_ERROR) {
+                    CLOGE("M86_NATIVE3_GRAPH %s REQBUFS(0) after S_FMT failed ret=%d",
+                          node->getName(), ret);
+                    return ret;
+                }
+                CLOGI("M86_NATIVE3_GRAPH %s OTF format ready REQBUFS(0)",
+                      node->getName());
+            }
+#endif
         }
 
         node->getBufferType(&currentBufferCount, &currentBufType, &currentMemType);
